@@ -100,6 +100,10 @@ typedef struct {
     const char* text;   /* UTF-8, NUL terminated, valid until the next tetron_ui_poll() */
 } tetron_msg;
 
+/* Options that do their work and exit before anything else starts (--help,
+ * --import-bookmarks, --export-bookmarks): the exit status, or -1 to go on. */
+int tetron_ui_cli(int argc, char const* const* argv);
+
 /* Takes over the terminal on terminal_fd (raw mode, mouse reporting, alternate
  * screen) and starts the UI threads. wake_fd: write end of a pipe the engine
  * watches. argc/argv: the program arguments, for UI options. NULL on failure. */

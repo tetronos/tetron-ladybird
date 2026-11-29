@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use crate::gfx::{Color, Point};
 use crate::input::{self, Input, Key, MouseKind, ALT, CTRL};
+use crate::bookmarks::Bookmarks;
 use crate::menu::{self, Action, Menu, Target};
 use crate::screen::{Frame, Screen, TextChar, CELL_H, CELL_W};
 use crate::term::TermSize;
@@ -78,6 +79,8 @@ enum Button {
     Back,
     Forward,
     ReloadOrStop,
+    Home,
+    Bookmark,
     EditUrl,
     Tab(u32),
     CloseTab(u32),
@@ -139,6 +142,12 @@ pub struct App {
     outbox: Vec<Msg>,
     /// The right-click menu, while open.
     menu: Option<Menu>,
+    /// Bookmarks, the file they live in, and the start page made from them
+    /// (its file and its URL).
+    bookmarks: Bookmarks,
+    bookmarks_path: Option<std::path::PathBuf>,
+    start_page_path: Option<std::path::PathBuf>,
+    start_url: String,
     /// Raw output for the terminal at the next render (OSC 52).
     terminal_output: Vec<String>,
     pub quit: bool,
@@ -160,11 +169,15 @@ impl App {
             buttons: Vec::new(),
             outbox: Vec::new(),
             menu: None,
+            bookmarks: Bookmarks::default(),
+            bookmarks_path: None,
+            start_page_path: None,
+            start_url: "about:blank".into(),
             terminal_output: Vec::new(),
             quit: false,
         };
         // Nothing to show yet: start in the URL editor so typing goes somewhere.
-        if start_url == "about:blank" {
+        if start_url == "about:blank" || start_url.ends_with("/start.html") {
             app.editor = Some(Editor { text: Vec::new(), cursor: 0, selected: false });
         }
         app
@@ -220,7 +233,50 @@ impl App {
 
     fn new_tab(&mut self) {
         self.edit_on_open = true;
-        self.send(Msg { kind: kind::NEW_TAB, ..Default::default() });
+        let text = if self.start_url == "about:blank" { None } else { Some(self.start_url.clone()) };
+        self.send(Msg { kind: kind::NEW_TAB, text, ..Default::default() });
+    }
+
+    /// Use these bookmarks (from `path`) and keep the start page made from
+    /// them at `start_page` (file), which new tabs and ⌂ open.
+    pub fn set_bookmarks(&mut self, bookmarks: Bookmarks, path: Option<std::path::PathBuf>, start_page: Option<std::path::PathBuf>) {
+        self.bookmarks = bookmarks;
+        self.bookmarks_path = path;
+        self.start_page_path = start_page;
+        if let Some(page) = &self.start_page_path {
+            self.start_url = format!("file://{}", page.display());
+        }
+        self.write_start_page();
+    }
+
+    fn write_start_page(&self) {
+        if let Some(page) = &self.start_page_path {
+            if let Some(dir) = page.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(page, self.bookmarks.start_page());
+        }
+    }
+
+    /// Bookmark the page, or remove its bookmark.
+    fn toggle_bookmark(&mut self) {
+        let page = self.page();
+        let (url, title) = (page.url.clone(), page.title.clone());
+        if url == "about:blank" || url == self.start_url {
+            return;
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let added = self.bookmarks.toggle(&title, &url, now);
+        let saved = match &self.bookmarks_path {
+            Some(path) => self.bookmarks.save(path).map_err(|e| e.to_string()),
+            None => Err("no config directory".into()),
+        };
+        self.write_start_page();
+        self.set_notice(match (added, saved) {
+            (_, Err(e)) => format!("bookmarks not saved: {e}"),
+            (true, Ok(())) => format!("bookmarked: {}", if title.is_empty() { &url } else { &title }),
+            (false, Ok(())) => "bookmark removed".into(),
+        });
     }
 
     fn close_tab(&mut self, tab: u32) {
@@ -328,9 +384,10 @@ impl App {
         }
     }
 
-    /// Bookmarks come next; until then, say so.
     fn bookmark_page(&mut self) {
-        self.set_notice("bookmarks: not yet".into());
+        if !self.bookmarks.contains(&self.page().url) {
+            self.toggle_bookmark();
+        }
     }
 
     /// Mouse on an open menu: highlight on move, run on release over an
@@ -422,6 +479,11 @@ impl App {
                 self.send(Msg { kind, ..Default::default() })
             }
             Button::EditUrl => self.edit_url(),
+            Button::Home => {
+                let url = self.start_url.clone();
+                self.send(Msg { kind: kind::NAVIGATE, text: Some(url), ..Default::default() })
+            }
+            Button::Bookmark => self.toggle_bookmark(),
             Button::Tab(tab) => self.send(Msg { kind: kind::ACTIVATE_TAB, tab, ..Default::default() }),
             Button::CloseTab(tab) => self.close_tab(tab),
             Button::NewTab => self.new_tab(),
@@ -432,7 +494,7 @@ impl App {
     /// Focus the address field with the URL selected.
     fn edit_url(&mut self) {
         let url = &self.page().url;
-        let text: Vec<char> = if url == "about:blank" { Vec::new() } else { url.chars().collect() };
+        let text: Vec<char> = if url == "about:blank" || *url == self.start_url { Vec::new() } else { url.chars().collect() };
         let cursor = text.len();
         self.editor = Some(Editor { text, cursor, selected: true });
     }
@@ -531,6 +593,7 @@ impl App {
             (Key::None, 'l', CTRL) | (Key::None, 'd', ALT) | (Key::F(6), _, 0) => self.edit_url(),
             (Key::None, 'r', CTRL) => self.send(Msg { kind: kind::RELOAD, ..Default::default() }),
             (Key::None, 't', CTRL) => self.new_tab(),
+            (Key::None, 'd', CTRL) => self.toggle_bookmark(),
             (Key::None, 'w', CTRL) => self.close_tab(self.active),
             (Key::PageDown, _, CTRL) | (Key::Tab, _, CTRL) => self.cycle_tab(1),
             (Key::PageUp, _, CTRL) => self.cycle_tab(-1),
@@ -598,10 +661,14 @@ impl App {
         let mut x = 1;
         let page = self.page();
         let reload = if page.loading { " ✕ " } else { " ↻ " };
+        let bookmarkable = page.url != "about:blank" && page.url != self.start_url;
+        let star = if self.bookmarks.contains(&page.url) { " ★ " } else { " ☆ " };
         let buttons = [
             (" ← ", Button::Back, page.can_go_back),
             (" → ", Button::Forward, page.can_go_forward),
             (reload, Button::ReloadOrStop, true),
+            (" ⌂ ", Button::Home, true),
+            (star, Button::Bookmark, bookmarkable),
         ];
         for (label, button, enabled) in buttons {
             let fg = if enabled { BAR_FG } else { BUTTON_OFF };
@@ -628,7 +695,7 @@ impl App {
             cursor = Some(Point::new((text_x + (editor.cursor - start) as u32) as i32, nav as i32));
         } else {
             let page = self.page();
-            let url = if page.url == "about:blank" { "" } else { page.url.as_str() };
+            let url = if page.url == "about:blank" || page.url == self.start_url { "" } else { page.url.as_str() };
             if url.is_empty() {
                 screen.draw_text(&mut cells, text_x, nav, "Type a URL or search", BUTTON_OFF, FIELD_BG, room);
             } else {

@@ -3,6 +3,7 @@
 //! through the C ABI in `abi` (tetron_ui.h).
 pub mod abi;
 pub mod app;
+pub mod bookmarks;
 pub mod gfx;
 pub mod input;
 pub mod menu;

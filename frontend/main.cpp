@@ -57,6 +57,9 @@ static ErrorOr<ByteString> log_path()
 
 ErrorOr<int> ladybird_main(Main::Arguments arguments)
 {
+    if (auto status = tetron_ui_cli(arguments.argc, arguments.argv); status >= 0)
+        return status;
+
     if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)) {
         warnln("tetron-ladybird runs in a terminal");
         return 1;

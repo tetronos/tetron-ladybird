@@ -88,16 +88,105 @@ fn str_arg(s: *const c_char) -> Option<String> {
     Some(unsafe { CStr::from_ptr(s) }.to_string_lossy().into_owned())
 }
 
-/// The first argument that is not an option is the URL to open; none means a
-/// blank page with the URL editor open.
-fn start_url(args: &[String]) -> String {
-    args.iter().skip(1).find(|a| !a.starts_with('-')).cloned().unwrap_or_else(|| "about:blank".to_owned())
+/// The first argument that is not an option is the URL to open; none means
+/// the start page (or a blank page without one) with the URL editor open.
+fn start_url(args: &[String], start_page: Option<&std::path::Path>) -> String {
+    args.iter()
+        .skip(1)
+        .find(|a| !a.starts_with('-'))
+        .cloned()
+        .unwrap_or_else(|| start_page.map_or("about:blank".to_owned(), |p| format!("file://{}", p.display())))
+}
+
+/// The bookmarks: the user's file, or on the first run a new one with
+/// tetron-browser's bookmarks imported.
+fn load_bookmarks() -> crate::bookmarks::Bookmarks {
+    use crate::bookmarks::{default_path, tetron_browser_path, Bookmarks};
+    let path = default_path();
+    if let Some(b) = path.as_ref().and_then(|p| Bookmarks::load(p).ok()) {
+        return b;
+    }
+    let mut b = Bookmarks::default();
+    if let Some(old) = tetron_browser_path().and_then(|p| Bookmarks::load(&p).ok()) {
+        b.merge(old);
+    }
+    if let Some(p) = &path {
+        if let Err(error) = b.save(p) {
+            log::error!("cannot write {}: {error}", p.display());
+        }
+    }
+    b
+}
+
+/// Options that do their work and exit, before any terminal or engine setup.
+/// Returns the exit status, or -1 to start the browser.
+#[no_mangle]
+pub extern "C" fn tetron_ui_cli(argc: c_int, argv: *const *const c_char) -> c_int {
+    use crate::bookmarks::{default_path, Bookmarks};
+    let args: Vec<String> = (0..argc as isize).filter_map(|i| str_arg(unsafe { *argv.offset(i) })).collect();
+    let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!(
+            "Usage: tetron-ladybird [URL] [options]\n\n\
+             A web browser for the terminal, built on the Ladybird engine.\n\n\
+             Options:\n  \
+             --no-cell-fonts            keep the pages' own fonts (text then fits the cells less well)\n  \
+             --import-bookmarks FILE    add the bookmarks of a bookmarks.html (any browser's export)\n  \
+             --export-bookmarks FILE    write the bookmarks as bookmarks.html\n  \
+             -h, --help                 this help\n\n\
+             Keys: Ctrl+L address, Ctrl+T new tab, Ctrl+W close tab, Ctrl+PageUp/PageDown tabs,\n\
+             Ctrl+D bookmark, Alt+Left/Right back/forward, Ctrl+R reload, Ctrl+Q quit.\n\
+             Mouse: everything has a button; right click for the menu, middle click opens a link in a new tab."
+        );
+        return 0;
+    }
+    let Some(path) = default_path() else {
+        if value("--import-bookmarks").is_some() || value("--export-bookmarks").is_some() {
+            eprintln!("no config directory ($XDG_CONFIG_HOME or $HOME)");
+            return 1;
+        }
+        return -1;
+    };
+    if let Some(file) = value("--import-bookmarks") {
+        let mut b = load_bookmarks();
+        match Bookmarks::load(std::path::Path::new(&file)) {
+            Ok(other) => b.merge(other),
+            Err(e) => {
+                eprintln!("{file}: {e}");
+                return 1;
+            }
+        }
+        return match b.save(&path) {
+            Ok(()) => {
+                println!("bookmarks imported into {}", path.display());
+                0
+            }
+            Err(e) => {
+                eprintln!("{}: {e}", path.display());
+                1
+            }
+        };
+    }
+    if let Some(file) = value("--export-bookmarks") {
+        return match load_bookmarks().save(std::path::Path::new(&file)) {
+            Ok(()) => {
+                println!("bookmarks written to {file}");
+                0
+            }
+            Err(e) => {
+                eprintln!("{file}: {e}");
+                1
+            }
+        };
+    }
+    -1
 }
 
 #[no_mangle]
 pub extern "C" fn tetron_ui_start(terminal_fd: c_int, wake_fd: c_int, argc: c_int, argv: *const *const c_char) -> *mut TetronUi {
     let args: Vec<String> = (0..argc as isize).filter_map(|i| str_arg(unsafe { *argv.offset(i) })).collect();
-    let url = start_url(&args);
+    let start_page = crate::bookmarks::start_page_path();
+    let url = start_url(&args, start_page.as_deref());
 
     let term = match Term::open(terminal_fd) {
         Ok(term) => term,
@@ -115,6 +204,7 @@ pub extern "C" fn tetron_ui_start(terminal_fd: c_int, wake_fd: c_int, argc: c_in
     };
 
     let mut app = App::new(term.size(), &url);
+    app.set_bookmarks(load_bookmarks(), crate::bookmarks::default_path(), start_page);
     let shared = Arc::new(Shared { outbox: Mutex::new(Vec::new()), viewport: Mutex::new(app.viewport()) });
     let (sender, receiver) = channel::<Event>();
 
