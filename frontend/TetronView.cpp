@@ -182,9 +182,9 @@ void TetronView::send_text()
     Vector<tetron_text_char> chars;
     double ratio = m_device_pixel_ratio;
 
-    // Overlays: previews, dialogs, banners and menus are usually boxes added
-    // to the page body after the main content: two or three levels below the
-    // document, smaller than most of the viewport. Such a box hides the text
+    // Overlays: previews, dialogs and menus are usually boxes added to the
+    // page body after the main content: two or three levels below the
+    // document, narrower than the viewport and smaller than most of it. Such a box hides the text
     // listed before it inside its bounds (the accessibility tree has no paint
     // order, and the pixels can not tell covered text from the overlay's own).
     struct Overlay {
@@ -206,8 +206,11 @@ void TetronView::send_text()
             if (!n)
                 continue;
             order.set(id, order.size());
+            // A full-width band (a header, an app shell whose content flows
+            // past it) is not an overlay; previews and dialogs are narrower.
             auto area = static_cast<double>(n->bounds.width()) * n->bounds.height();
-            if ((depth == 2 || depth == 3) && area > 0 && area < 0.6 * viewport_area)
+            bool narrow = n->bounds.width() < 0.8 * (viewport.width().value() / ratio);
+            if ((depth == 2 || depth == 3) && area > 0 && area < 0.6 * viewport_area && narrow)
                 overlays.append({ id, order.size() - 1, n->bounds });
             for (size_t i = n->child_ids.size(); i > 0; --i)
                 stack.append({ n->child_ids[i - 1], depth + 1 });
@@ -243,6 +246,14 @@ void TetronView::send_text()
         if (is_hidden())
             continue;
 
+        // TETRON_DEBUG_TEXT=word: log text leaves containing it, for debugging.
+        if (auto const* word = getenv("TETRON_DEBUG_TEXT"); word && node->name.bytes_as_string_view().contains(StringView { word, strlen(word) })) {
+            StringBuilder chain;
+            for (auto const* n = m_tree.node(node->parent_id); n; n = m_tree.node(n->parent_id))
+                chain.appendff("{}{} ", n->role, n->bounds);
+            auto offsets = node->character_offsets;
+            warnln("debug-text: '{}' bounds {} first {} last {} breaks {} | {}", node->name, node->bounds, offsets.first(), offsets.last(), node->line_break_character_offsets, chain.string_view());
+        }
         // Style: color and background come with the text leaf. A link is an
         // ancestor with role "link".
         u32 fg = parse_color(node->color, 0x000000);
@@ -266,6 +277,10 @@ void TetronView::send_text()
         size_t index = 0;
         size_t line = 0;
         bool previous_was_space = true;
+        bool truncated = false;
+        Optional<Gfx::IntPoint> ellipsis_at;
+        Optional<Gfx::IntPoint> last_offset;
+        int last_advance = 0;
         auto const& breaks = node->line_break_character_offsets;
         for (auto code_point : Utf8View { node->name.bytes_as_string_view() }) {
             if (index >= node->character_offsets.size())
@@ -273,6 +288,23 @@ void TetronView::send_text()
             while (line + 1 < breaks.size() && static_cast<size_t>(breaks[line + 1]) <= index)
                 ++line;
             auto offset = node->character_offsets[index++];
+            // Characters the page did not lay out (cut off by text-overflow:
+            // ellipsis, for one) come with offset (0,0) once the text has
+            // advanced past its start. (Before that, (0,0) is the real
+            // position: leading whitespace takes no width.) Drop them, and
+            // show the ellipsis where the page draws it.
+            if (offset == Gfx::IntPoint {} && last_offset.has_value()) {
+                if (!truncated) {
+                    truncated = true;
+                    ellipsis_at = Gfx::IntPoint { last_offset->x() + last_advance, last_offset->y() };
+                }
+                continue;
+            }
+            if (offset != Gfx::IntPoint {}) {
+                if (last_offset.has_value() && offset.y() == last_offset->y() && offset.x() > last_offset->x())
+                    last_advance = offset.x() - last_offset->x();
+                last_offset = offset;
+            }
             // Whitespace: the tree has the source text, so a newline or tab
             // is a space, and a run of whitespace is one space (as the page
             // shows it). Spaces are sent: the UI keeps them between words.
@@ -310,6 +342,13 @@ void TetronView::send_text()
             builder.append_code_point(code_point);
             auto utf8 = builder.string_view();
             memcpy(ch.text, utf8.characters_without_null_termination(), min(utf8.length(), sizeof(ch.text) - 1));
+            chars.append(ch);
+        }
+        if (ellipsis_at.has_value() && !chars.is_empty()) {
+            auto ch = chars.last();
+            ch.x = static_cast<i32>((node->bounds.x() + ellipsis_at->x()) * ratio);
+            memset(ch.text, 0, sizeof(ch.text));
+            memcpy(ch.text, "\xe2\x80\xa6", 3);
             chars.append(ch);
         }
     }

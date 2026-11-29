@@ -318,7 +318,7 @@ pub extern "C" fn tetron_ui_notice(ptr: *mut TetronUi, text: *const c_char) {
 pub extern "C" fn tetron_ui_page_text(ptr: *mut TetronUi, _tab: u32, chars: *const CTextChar, count: u32) {
     let Some(ui) = ui(ptr) else { return };
     let chars = if chars.is_null() || count == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(chars, count as usize) } };
-    let text = chars
+    let text: Vec<TextChar> = chars
         .iter()
         .map(|c| TextChar {
             x: c.x,
@@ -332,5 +332,10 @@ pub extern "C" fn tetron_ui_page_text(ptr: *mut TetronUi, _tab: u32, chars: *con
         })
         .filter(|c| !c.text.is_empty())
         .collect();
+    // Debugging aid: TETRON_DUMP_TEXT=path writes the text as the UI gets it.
+    if let Ok(path) = std::env::var("TETRON_DUMP_TEXT") {
+        let dump: String = text.iter().map(|c: &TextChar| format!("{} {} {} {} {:?}\n", c.x, c.y, c.height, c.run, c.text)).collect();
+        let _ = std::fs::write(path, dump);
+    }
     send(ui, Event::Text(text));
 }
