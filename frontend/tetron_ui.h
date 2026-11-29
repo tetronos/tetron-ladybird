@@ -48,6 +48,15 @@ enum tetron_msg_kind {
     TETRON_MSG_NEW_TAB = 14,   /* text = URL or search words, or NULL for a blank tab; a = 1 to open in the background */
     TETRON_MSG_CLOSE_TAB = 15, /* tab */
     TETRON_MSG_ACTIVATE_TAB = 16, /* tab */
+    TETRON_MSG_DOWNLOAD = 17,  /* text = URL to save to the downloads directory, tab */
+    TETRON_MSG_MEDIA = 18,     /* a = tetron_media_action, for the media of the last context menu, tab */
+};
+
+enum tetron_media_action {
+    TETRON_MEDIA_TOGGLE_PLAY = 0,
+    TETRON_MEDIA_TOGGLE_MUTE = 1,
+    TETRON_MEDIA_TOGGLE_CONTROLS = 2,
+    TETRON_MEDIA_TOGGLE_LOOP = 3,
 };
 
 /* Non-character keys. A typed character has key TETRON_KEY_NONE and its code point in a. */
@@ -144,6 +153,35 @@ enum tetron_text_flag {
 
 /* All visible text of a tab, replacing what was sent before. Copied. */
 void tetron_ui_page_text(tetron_ui*, uint32_t tab, tetron_text_char const* chars, uint32_t count);
+
+/* A context menu the page asked for (right click): what is under the mouse.
+ * The UI decides what the menu offers. Strings are NULL when absent. */
+enum tetron_menu_kind {
+    TETRON_MENU_PAGE = 0,
+    TETRON_MENU_LINK = 1,
+    TETRON_MENU_IMAGE = 2,
+    TETRON_MENU_MEDIA = 3,
+};
+
+enum tetron_menu_media_flag {
+    TETRON_MENU_MEDIA_VIDEO = 1,
+    TETRON_MENU_MEDIA_PLAYING = 2,
+    TETRON_MENU_MEDIA_MUTED = 4,
+    TETRON_MENU_MEDIA_CONTROLS = 8,
+    TETRON_MENU_MEDIA_LOOPING = 16,
+};
+
+typedef struct {
+    int32_t x, y;              /* where, page device pixels */
+    uint32_t kind;             /* tetron_menu_kind */
+    char const* link_url;      /* link under the mouse */
+    char const* image_url;     /* image (or media) under the mouse */
+    char const* selected_text; /* text selected on the page */
+    bool editable;             /* right click in a text field */
+    uint32_t media_flags;      /* tetron_menu_media_flag bits */
+} tetron_context_menu;
+
+void tetron_ui_context_menu(tetron_ui*, uint32_t tab, tetron_context_menu const*);
 
 /* Tabs: the engine numbers them (never 0) and reports every tab it opens,
  * whether the UI asked for it or a page did (target=_blank, window.open), and

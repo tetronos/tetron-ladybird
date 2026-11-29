@@ -325,6 +325,12 @@ impl Screen {
         }
     }
 
+    /// Write raw bytes to the terminal (OSC 52 clipboard, for one).
+    pub fn write_raw(&mut self, text: &str) {
+        let _ = self.out.write_all(text.as_bytes());
+        let _ = self.out.flush();
+    }
+
     /// Paint the cells that differ from what the terminal shows. `cursor`
     /// shows the text cursor there (URL editing), or hides it.
     pub fn present(&mut self, cells: Vec<Cell>, cursor: Option<Point>) -> io::Result<()> {

@@ -59,6 +59,7 @@ enum Event {
     TabOpened(u32, bool),
     TabActivated(u32),
     TabClosed(u32),
+    ContextMenu(u32, i32, i32, crate::menu::Target),
     Hover(Option<String>),
     Notice(String),
     Stop,
@@ -173,6 +174,7 @@ pub extern "C" fn tetron_ui_start(terminal_fd: c_int, wake_fd: c_int, argc: c_in
                     Event::TabOpened(tab, active) => app.tab_opened(tab, active),
                     Event::TabActivated(tab) => app.tab_activated(tab),
                     Event::TabClosed(tab) => app.tab_closed(tab),
+                    Event::ContextMenu(tab, x, y, target) => app.context_menu(tab, x, y, target),
                     Event::Hover(url) => app.set_hovered_link(url),
                     Event::Notice(text) => app.set_notice(text),
                     Event::Stop => stop = true,
@@ -362,4 +364,30 @@ pub extern "C" fn tetron_ui_tab_activated(ptr: *mut TetronUi, tab: u32) {
 pub extern "C" fn tetron_ui_tab_closed(ptr: *mut TetronUi, tab: u32) {
     let Some(ui) = ui(ptr) else { return };
     send(ui, Event::TabClosed(tab));
+}
+
+#[repr(C)]
+pub struct CContextMenu {
+    x: i32,
+    y: i32,
+    kind: u32,
+    link_url: *const c_char,
+    image_url: *const c_char,
+    selected_text: *const c_char,
+    editable: bool,
+    media_flags: u32,
+}
+
+#[no_mangle]
+pub extern "C" fn tetron_ui_context_menu(ptr: *mut TetronUi, tab: u32, menu: *const CContextMenu) {
+    let (Some(ui), Some(menu)) = (ui(ptr), unsafe { menu.as_ref() }) else { return };
+    let target = crate::menu::Target {
+        kind: menu.kind,
+        link: str_arg(menu.link_url),
+        image: str_arg(menu.image_url),
+        selection: str_arg(menu.selected_text),
+        editable: menu.editable,
+        media_flags: menu.media_flags,
+    };
+    send(ui, Event::ContextMenu(tab, menu.x, menu.y, target));
 }

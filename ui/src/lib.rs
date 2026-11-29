@@ -5,6 +5,7 @@ pub mod abi;
 pub mod app;
 pub mod gfx;
 pub mod input;
+pub mod menu;
 pub mod output;
 pub mod screen;
 pub mod term;

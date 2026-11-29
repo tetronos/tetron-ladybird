@@ -34,6 +34,8 @@ private:
 
     // ^ViewImplementation: the Compositor presented a new frame.
     virtual void did_accept_presented_backing_store(i32 bitmap_id, Gfx::IntRect damage_rect) override;
+    // ^ViewImplementation: right click on the page.
+    virtual void did_request_context_menu(WebView::ContextMenuRequest) override;
 
     void send_frame();
     void take_bitmap(Gfx::Bitmap const&);

@@ -13,6 +13,9 @@
 #include <LibWebCommon/Page/InputEvent.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/PageBackingStores.h>
+#include <LibURL/Parser.h>
+#include <LibWebView/ContextMenuRequest.h>
+#include <LibWebView/ExternalURLHandler.h>
 #include <LibWebView/URL.h>
 
 #include "Browser.h"
@@ -73,6 +76,14 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
     };
     // window.close()
     on_close = [this] { m_browser.close_tab(m_id); };
+    // Links for other applications (magnet:, mailto:): open them in the
+    // system's default application without asking, as tetron-browser does
+    // (TetronOS opens magnet links in torrentTUI).
+    on_request_external_url_confirmation = [this](URL::URL const& url, URL::Origin const&, WebView::ExternalURLHandler const& handler, Function<void(bool)> callback) {
+        auto text = ByteString::formatted("opening in {}: {}", handler.application_name(), url.serialize());
+        tetron_ui_notice(m_ui, text.characters());
+        callback(true);
+    };
     on_title_change = [this](Utf16String const& title) {
         m_title = title.to_utf8().to_byte_string();
         send_page_state();
@@ -167,6 +178,54 @@ void TetronView::apply_cell_fonts()
         "document.adoptedStyleSheets=[...document.adoptedStyleSheets,s];}})()",
         font_size, cell_height));
     run_javascript(script);
+}
+
+void TetronView::did_request_context_menu(WebView::ContextMenuRequest request)
+{
+    if (!m_active)
+        return;
+    tetron_context_menu menu {};
+    menu.x = request.widget_position.x();
+    menu.y = request.widget_position.y();
+    switch (request.kind) {
+    case WebView::ContextMenuKind::Page:
+        menu.kind = TETRON_MENU_PAGE;
+        break;
+    case WebView::ContextMenuKind::Link:
+        menu.kind = TETRON_MENU_LINK;
+        break;
+    case WebView::ContextMenuKind::Image:
+        menu.kind = TETRON_MENU_IMAGE;
+        break;
+    case WebView::ContextMenuKind::Media:
+        menu.kind = TETRON_MENU_MEDIA;
+        break;
+    }
+    // Strings stay alive for the call; the UI copies them.
+    ByteString link, image, selected;
+    if (request.link_navigation.has_value())
+        link = request.link_navigation->url.serialize().to_byte_string();
+    else if (request.kind == WebView::ContextMenuKind::Link && request.navigation.has_value())
+        link = request.navigation->url.serialize().to_byte_string();
+    if (request.kind == WebView::ContextMenuKind::Image && request.navigation.has_value())
+        image = request.navigation->url.serialize().to_byte_string();
+    if (request.media.has_value()) {
+        auto const& media = *request.media;
+        if (media.media_url.has_value())
+            image = media.media_url->serialize().to_byte_string();
+        menu.media_flags = (media.is_video ? TETRON_MENU_MEDIA_VIDEO : 0)
+            | (media.is_playing ? TETRON_MENU_MEDIA_PLAYING : 0)
+            | (media.is_muted ? TETRON_MENU_MEDIA_MUTED : 0)
+            | (media.has_user_agent_controls ? TETRON_MENU_MEDIA_CONTROLS : 0)
+            | (media.is_looping ? TETRON_MENU_MEDIA_LOOPING : 0);
+    }
+    if (request.selected_text.has_value())
+        selected = request.selected_text->to_byte_string();
+    menu.link_url = link.is_empty() ? nullptr : link.characters();
+    menu.image_url = image.is_empty() ? nullptr : image.characters();
+    menu.selected_text = selected.is_empty() ? nullptr : selected.characters();
+    menu.editable = request.is_editable;
+    tetron_ui_context_menu(m_ui, m_id, &menu);
 }
 
 void TetronView::set_active(bool active)
@@ -639,6 +698,22 @@ void TetronView::handle_message(tetron_msg const& msg)
     case TETRON_MSG_RESIZE:
         apply_viewport();
         break;
+    case TETRON_MSG_DOWNLOAD:
+        // Saved with the page's session (cookies), to the downloads directory.
+        if (auto url = URL::Parser::basic_parse(StringView { msg.text, strlen(msg.text) }); url.has_value())
+            download_url(*url, PromptForPath::No);
+        break;
+    case TETRON_MSG_MEDIA: {
+        static constexpr WebView::ContextMenuMediaAction actions[] = {
+            WebView::ContextMenuMediaAction::TogglePlay,
+            WebView::ContextMenuMediaAction::ToggleMute,
+            WebView::ContextMenuMediaAction::ToggleControls,
+            WebView::ContextMenuMediaAction::ToggleLoop,
+        };
+        if (msg.a >= 0 && msg.a < 4)
+            do_context_menu_media_action(actions[msg.a]);
+        break;
+    }
     default:
         break;
     }

@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use crate::gfx::{Color, Point};
 use crate::input::{self, Input, Key, MouseKind, ALT, CTRL};
+use crate::menu::{self, Action, Menu, Target};
 use crate::screen::{Frame, Screen, TextChar, CELL_H, CELL_W};
 use crate::term::TermSize;
 
@@ -44,6 +45,8 @@ pub mod kind {
     pub const NEW_TAB: u32 = 14;
     pub const CLOSE_TAB: u32 = 15;
     pub const ACTIVATE_TAB: u32 = 16;
+    pub const DOWNLOAD: u32 = 17;
+    pub const MEDIA: u32 = 18;
 }
 
 /// First row of the page: below the tab strip and the navigation row.
@@ -134,6 +137,10 @@ pub struct App {
     /// Hit areas from the last render: row, columns start..end.
     buttons: Vec<(u32, u32, u32, Button)>,
     outbox: Vec<Msg>,
+    /// The right-click menu, while open.
+    menu: Option<Menu>,
+    /// Raw output for the terminal at the next render (OSC 52).
+    terminal_output: Vec<String>,
     pub quit: bool,
 }
 
@@ -152,6 +159,8 @@ impl App {
             notice: None,
             buttons: Vec::new(),
             outbox: Vec::new(),
+            menu: None,
+            terminal_output: Vec::new(),
             quit: false,
         };
         // Nothing to show yet: start in the URL editor so typing goes somewhere.
@@ -280,6 +289,94 @@ impl App {
         }
     }
 
+    /// The page asked for a context menu at page device pixel (x, y).
+    pub fn context_menu(&mut self, tab: u32, x: i32, y: i32, target: Target) {
+        if tab != self.active {
+            return;
+        }
+        let page = self.page();
+        let items = Menu::build(&target, &page.url, page.can_go_back, page.can_go_forward);
+        if items.is_empty() {
+            return;
+        }
+        let col = (x.max(0) as u32) / CELL_W;
+        let row = (y.max(0) as u32) / CELL_H + PAGE_TOP;
+        self.menu = Some(Menu::new(items, col + 1, row + 1, self.size.cols, self.size.rows - 1, PAGE_TOP));
+    }
+
+    fn run(&mut self, action: Action) {
+        match action {
+            Action::OpenTab(url) => self.send(Msg { kind: kind::NEW_TAB, text: Some(url), ..Default::default() }),
+            Action::OpenBackgroundTab(url) => self.send(Msg { kind: kind::NEW_TAB, a: 1, text: Some(url), ..Default::default() }),
+            Action::Copy(text) => {
+                self.terminal_output.push(menu::osc52(&text));
+                self.set_notice("copied".into());
+            }
+            Action::Download(url) => {
+                self.set_notice(format!("saving {url}"));
+                self.send(Msg { kind: kind::DOWNLOAD, text: Some(url), ..Default::default() });
+            }
+            Action::OpenInApp(url) => match menu::open_in_app(&url) {
+                Ok(()) => self.set_notice(format!("opened in default app: {url}")),
+                Err(e) => self.set_notice(e),
+            },
+            Action::Back => self.press(Button::Back),
+            Action::Forward => self.press(Button::Forward),
+            Action::Reload => self.send(Msg { kind: kind::RELOAD, ..Default::default() }),
+            Action::Media(a) => self.send(Msg { kind: kind::MEDIA, a, ..Default::default() }),
+            Action::Bookmark => self.bookmark_page(),
+        }
+    }
+
+    /// Bookmarks come next; until then, say so.
+    fn bookmark_page(&mut self) {
+        self.set_notice("bookmarks: not yet".into());
+    }
+
+    /// Mouse on an open menu: highlight on move, run on release over an
+    /// item; a press outside closes it. True if the menu took the event.
+    fn menu_mouse(&mut self, mouse: MouseKind, button: u32, col: u32, row: u32) -> bool {
+        let Some(menu) = self.menu.as_mut() else { return false };
+        let item = menu.item_at(col, row);
+        match mouse {
+            MouseKind::Move => {
+                if let Some(i) = item {
+                    menu.selected = i;
+                }
+            }
+            MouseKind::Down if !menu.contains(col, row) => self.menu = None,
+            MouseKind::Down => (),
+            MouseKind::Up => {
+                // The release of the right click that opened the menu lands on
+                // its first item: only act on a left release, or a right one
+                // after moving.
+                if let Some(i) = item.filter(|_| button == input::LEFT || button == input::RIGHT) {
+                    let action = menu.items[i].1.clone();
+                    if button == input::LEFT || i != 0 {
+                        self.menu = None;
+                        self.run(action);
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    fn menu_key(&mut self, key: Key) -> bool {
+        let Some(menu) = self.menu.as_mut() else { return false };
+        match key {
+            Key::Up => menu.selected = menu.selected.checked_sub(1).unwrap_or(menu.items.len() - 1),
+            Key::Down | Key::Tab => menu.selected = (menu.selected + 1) % menu.items.len(),
+            Key::Enter => {
+                let action = menu.items[menu.selected].1.clone();
+                self.menu = None;
+                self.run(action);
+            }
+            _ => self.menu = None,
+        }
+        true
+    }
+
     pub fn set_notice(&mut self, text: String) {
         self.notice = Some((text, Instant::now()))
     }
@@ -341,6 +438,9 @@ impl App {
     }
 
     fn mouse(&mut self, mouse: MouseKind, button: u32, col: u32, row: u32, mods: u32) {
+        if self.menu_mouse(mouse, button, col, row) {
+            return;
+        }
         // Tab strip and navigation row: buttons act on release of the left
         // button; a middle click on a tab closes it.
         if row < PAGE_TOP {
@@ -383,6 +483,9 @@ impl App {
     }
 
     fn key(&mut self, ch: char, key: Key, mods: u32) {
+        if self.menu_key(key) {
+            return;
+        }
         if let Some(editor) = self.editor.as_mut() {
             match key {
                 Key::Enter => {
@@ -544,6 +647,13 @@ impl App {
             screen.draw_text(&mut cells, 1, row, &self.page().title, STATUS_FG, STATUS_BG, cols - 1);
         }
 
+        if let Some(menu) = &self.menu {
+            menu.draw(screen, &mut cells);
+            cursor = None;
+        }
+        for text in std::mem::take(&mut self.terminal_output) {
+            screen.write_raw(&text);
+        }
         screen.present(cells, cursor)
     }
 }
