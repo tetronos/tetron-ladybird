@@ -46,6 +46,10 @@ pub struct TextChar {
 /// it the cells are one flat color and the glyph is not visible there.
 const INK_THRESHOLD: i32 = 12;
 
+/// TextChar::flags bit (TETRON_TEXT_FIELD): the text of a form field, whose
+/// colors the UI picks from the pixels.
+pub const TEXT_FIELD: u32 = 16;
+
 /// How far right a run may move to avoid text already drawn in its row.
 const MAX_SHIFT: u32 = 2;
 
@@ -176,6 +180,10 @@ impl Screen {
         // over all of the run's cells (spaces included). Per cell it would
         // turn gray under dense letters, which leave no clean sample there.
         let mut run_bg: std::collections::HashMap<u32, (i32, Color)> = std::collections::HashMap::new();
+        // Form field text has no color from the engine. Its background is
+        // the median (by luma) of the samples under it: the field's own
+        // color, since the typed letters cover less than half of the cells.
+        let mut field_samples: std::collections::HashMap<u32, Vec<Color>> = std::collections::HashMap::new();
         for ch in text {
             if ch.x < 0 || ch.y < 0 {
                 continue;
@@ -185,6 +193,10 @@ impl Screen {
                 continue;
             }
             let (a, b, c, d) = cells[at(col, row)].quadrant;
+            if ch.flags & TEXT_FIELD != 0 {
+                field_samples.entry(ch.run).or_default().extend([a, b, c, d]);
+                continue;
+            }
             let bg = run_bg.entry(ch.run).or_insert((-1, Color::new(255, 255, 255)));
             for q in [a, b, c, d] {
                 let far = distance(q, ch.fg);
@@ -201,6 +213,18 @@ impl Screen {
                 entry.0 = entry.0.min(l);
                 entry.1 = entry.1.max(l);
             }
+        }
+
+        // Field runs: background from the median, text black or white on
+        // it, and always visible (the field holds this text, so no ink test).
+        let mut field_colors: std::collections::HashMap<u32, (Color, Color)> = std::collections::HashMap::new();
+        for (run, mut samples) in field_samples {
+            samples.sort_by_key(|&c| luma(c));
+            let bg = samples[samples.len() / 2];
+            let fg = if luma(bg) < 128 { Color::new(255, 255, 255) } else { Color::new(0, 0, 0) };
+            run_luma.insert(run, (0, 255));
+            run_bg.insert(run, (0, bg));
+            field_colors.insert(run, (fg, bg));
         }
 
         for (i, ch) in text.iter().enumerate() {
@@ -255,12 +279,13 @@ impl Screen {
                 continue;
             }
             let bg = ch.bg.unwrap_or_else(|| run_bg.get(&ch.run).map_or(Color::new(255, 255, 255), |(_, c)| *c));
-            placed.push((ch, col, row, width, bg, first_col, last_col, first_row, last_row));
+            let fg = field_colors.get(&ch.run).map_or(ch.fg, |&(fg, _)| fg);
+            placed.push((ch, fg, col, row, width, bg, first_col, last_col, first_row, last_row));
         }
 
         // 3. Clear every drawn character's glyph cells first, then 4. draw,
         // so clearing one glyph never wipes a character already drawn.
-        for &(_, _, _, _, bg, c0, c1, r0, r1) in &placed {
+        for &(_, _, _, _, _, bg, c0, c1, r0, r1) in &placed {
             for r in r0..=r1 {
                 for c in c0..=c1 {
                     let cell = &mut cells[at(c, r)];
@@ -278,14 +303,14 @@ impl Screen {
                 }
             }
         }
-        for &(ch, col, row, width, bg, ..) in &placed {
+        for &(ch, fg, col, row, width, bg, ..) in &placed {
             if col + width > self.cols {
                 continue;
             }
             for i in 0..width {
                 let cell = &mut cells[at(col + i, row)];
                 cell.quadrant = (bg, bg, bg, bg);
-                cell.grapheme = Some(Arc::new(Grapheme { char: ch.text.clone(), index: i as usize, width: width as usize, color: ch.fg }));
+                cell.grapheme = Some(Arc::new(Grapheme { char: ch.text.clone(), index: i as usize, width: width as usize, color: fg }));
             }
         }
     }

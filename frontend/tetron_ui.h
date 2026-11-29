@@ -153,6 +153,10 @@ enum tetron_text_flag {
     TETRON_TEXT_ITALIC = 2,
     TETRON_TEXT_UNDERLINE = 4,
     TETRON_TEXT_LINK = 8,
+    /* The text a form field holds: fg and bg are unknown (the tree has no
+     * color for controls), so the UI takes the background from the pixels
+     * and picks black or white text on it. */
+    TETRON_TEXT_FIELD = 16,
 };
 
 /* All visible text of a tab, replacing what was sent before. Copied. */

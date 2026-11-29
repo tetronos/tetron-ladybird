@@ -104,7 +104,15 @@ impl Painter {
         } else {
             let (char, background, foreground) = binarize_quandrant(quadrant);
 
-            (char, background, foreground, 1)
+            // A flat cell (both halves the same color, or nearly) is a space
+            // on their average color, not a half block: what the terminal
+            // copies from the screen then has real spaces, not "▄" between
+            // words. The foreground stays as it was, so no color code is sent.
+            if is_flat(background, foreground) {
+                (" ", background.avg_with(foreground), self.foreground.unwrap_or(foreground), 1)
+            } else {
+                (char, background, foreground, 1)
+            }
         };
 
         if self.cursor != Some(cursor) {
@@ -157,4 +165,10 @@ impl Painter {
 
         Ok(())
     }
+}
+
+/// Two colors no one can tell apart in one cell: every channel within 6.
+/// Such a cell prints as a space; the half block would look the same.
+fn is_flat(a: Color, b: Color) -> bool {
+    a.r.abs_diff(b.r) <= 6 && a.g.abs_diff(b.g) <= 6 && a.b.abs_diff(b.b) <= 6
 }

@@ -281,6 +281,10 @@ void TetronView::send_text()
     };
     Vector<Overlay> overlays;
     HashMap<i64, size_t> order;
+    // Form fields with text in them (input, textarea): the tree gives the
+    // value but no text leaf for it (the text lives in the field's shadow
+    // tree), so without this typed text would be pixels only, unreadable.
+    Vector<i64> fields;
     {
         auto viewport = viewport_size();
         double viewport_area = (viewport.width().value() / ratio) * (viewport.height().value() / ratio);
@@ -293,6 +297,8 @@ void TetronView::send_text()
             if (!n)
                 continue;
             order.set(id, order.size());
+            if (!n->value.is_empty() && n->role != "text leaf"sv && !n->bounds.is_empty())
+                fields.append(id);
             // A full-width band (a header, an app shell whose content flows
             // past it) is not an overlay; previews and dialogs are narrower.
             auto area = static_cast<double>(n->bounds.width()) * n->bounds.height();
@@ -331,6 +337,10 @@ void TetronView::send_text()
             return false;
         };
         if (is_hidden())
+            continue;
+        // A textarea's initial text is a text leaf of it too; the field's
+        // value (sent below) is what it shows now.
+        if (auto const* parent = m_tree.node(node->parent_id); parent && fields.contains_slow(parent->id))
             continue;
 
         // TETRON_DEBUG_TEXT=word: log text leaves containing it, for debugging.
@@ -437,6 +447,51 @@ void TetronView::send_text()
             memset(ch.text, 0, sizeof(ch.text));
             memcpy(ch.text, "\xe2\x80\xa6", 3);
             chars.append(ch);
+        }
+    }
+
+    // Field values: one row per line of the value, starting a cell in from
+    // the field's left edge (about where its padding puts the text), the
+    // rows centred in the field. The page lays the value out in cell fonts
+    // too, so this lands on or next to the pixels of the same text. Text
+    // wider than the field shows its end, where the caret usually is.
+    for (auto id : fields) {
+        auto const* node = m_tree.node(id);
+        if (!node)
+            continue;
+        int left = static_cast<int>(node->bounds.x() * ratio);
+        int width = static_cast<int>(node->bounds.width() * ratio);
+        int top = static_cast<int>(node->bounds.y() * ratio);
+        int height = static_cast<int>(node->bounds.height() * ratio);
+        if (width < 4 * 2 || height < 4)
+            continue;
+        auto lines = node->value.bytes_as_string_view().split_view('\n', SplitBehavior::KeepEmpty);
+        int max_rows = max(1, height / 4);
+        int max_cols = width / 2 - 2;
+        // A single line field: centred; a text area: from its top, past its
+        // border and padding (about a quarter row).
+        int rows = min(static_cast<int>(lines.size()), max_rows);
+        int first_y = rows == 1 && height < 3 * 4 ? top + (height - 4) / 2 : top + 1;
+        for (int r = 0; r < rows; ++r) {
+            Vector<u32> code_points;
+            for (auto cp : Utf8View { lines[r] })
+                code_points.append(cp == '\t' || cp == '\r' ? ' ' : cp);
+            size_t skip = code_points.size() > static_cast<size_t>(max_cols) ? code_points.size() - max_cols : 0;
+            for (size_t i = skip; i < code_points.size(); ++i) {
+                tetron_text_char ch {};
+                ch.x = left + 2 + static_cast<int>(i - skip) * 2;
+                ch.y = first_y + r * 4;
+                ch.height = 4;
+                ch.fg = 0x000000;
+                ch.bg = TETRON_NO_BG;
+                ch.flags = TETRON_TEXT_FIELD;
+                ch.run = static_cast<u32>(pair_int_hash(static_cast<u32>(id), 0x10000u + r));
+                StringBuilder builder;
+                builder.append_code_point(code_points[i]);
+                auto utf8 = builder.string_view();
+                memcpy(ch.text, utf8.characters_without_null_termination(), min(utf8.length(), sizeof(ch.text) - 1));
+                chars.append(ch);
+            }
         }
     }
 
