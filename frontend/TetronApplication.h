@@ -29,6 +29,11 @@ public:
     // URL to a browser running in another terminal.
     virtual bool should_coordinate_browser_process() const override { return false; }
 
+    // The UI reads page pixels on the CPU. A GPU frame in a tiled layout can
+    // not be mapped; a linear one can, so that is the only layout we accept.
+    // (0 is DRM_FORMAT_MOD_LINEAR.)
+    virtual Vector<u64> platform_presentation_drm_format_modifiers() const override { return { 0 }; }
+
     // Downloads go straight to the downloads directory, with a notice, rather
     // than a save dialog the terminal does not have.
     virtual NonnullRefPtr<Core::Promise<ByteString>> ask_user_for_download_path(ByteString const& file) const override

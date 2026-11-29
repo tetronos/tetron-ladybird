@@ -104,6 +104,11 @@ void tetron_ui_viewport(tetron_ui*, uint32_t* width, uint32_t* height, double* d
 /* The URL to open first (command line or start page). Valid until tetron_ui_stop(). */
 char const* tetron_ui_start_url(tetron_ui*);
 
+/* Whether pages get the cell font stylesheet (monospace, one cell per
+ * character, one row per line), so page text and terminal cells line up.
+ * On by default; --no-cell-fonts turns it off. */
+bool tetron_ui_cell_fonts(tetron_ui*);
+
 /* A new frame of a tab: BGRA8888 rows of stride bytes. The UI copies what it needs. */
 void tetron_ui_frame(tetron_ui*, uint32_t tab, uint8_t const* bgra, uint32_t width, uint32_t height, uint32_t stride);
 
@@ -121,6 +126,7 @@ typedef struct {
     uint32_t fg;      /* 0xRRGGBB */
     uint32_t bg;      /* 0xRRGGBB, or TETRON_NO_BG: whatever the page pixels show */
     uint32_t flags;   /* tetron_text_flag bits */
+    uint32_t run;     /* same value for the characters of one line of one text node */
 } tetron_text_char;
 
 #define TETRON_NO_BG 0xFF000000u

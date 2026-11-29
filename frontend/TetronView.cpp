@@ -2,6 +2,7 @@
  * Copyright (c) 2026, the tetron-ladybird developers. BSD-3-Clause.
  */
 
+#include <AK/HashFunctions.h>
 #include <AK/StringBuilder.h>
 #include <AK/Utf8View.h>
 #include <LibCore/EventLoop.h>
@@ -54,7 +55,9 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
         m_loading = loading;
         send_page_state();
     };
+    on_top_level_navigation_commit = [this] { apply_cell_fonts(); };
     on_load_finish = [this](URL::URL const&) {
+        apply_cell_fonts();
         send_page_state();
         schedule_text_request();
     };
@@ -98,6 +101,30 @@ void TetronView::send_page_state()
     tetron_ui_page_state(m_ui, 0, url.characters(), m_title.characters(), m_loading, back, forward);
 }
 
+// The cell font stylesheet: every element in a monospace font whose advance is
+// one cell and whose line height is one row, so text laid out by the page
+// lands exactly on terminal cells (tetron-browser's Carbonyl did the same in a
+// Chromium patch). Injected as a constructed stylesheet, which sites' content
+// security policies do not block, once per document.
+void TetronView::apply_cell_fonts()
+{
+    if (!tetron_ui_cell_fonts(m_ui) || m_device_pixel_ratio <= 0)
+        return;
+    // A cell is 2 x 4 device pixels; in CSS pixels that is divided by the ratio.
+    double cell_width = 2.0 / m_device_pixel_ratio;
+    double cell_height = 4.0 / m_device_pixel_ratio;
+    // Monospace fonts advance about 0.6 em per character.
+    double font_size = cell_width / 0.6;
+    auto script = MUST(String::formatted(
+        "(()=>{{if(document.__tetronCellFonts)return;document.__tetronCellFonts=1;"
+        "const s=new CSSStyleSheet();s.replaceSync('*,*::before,*::after{{"
+        "font-family:monospace!important;font-size:{:.2f}px!important;line-height:{:.2f}px!important;"
+        "letter-spacing:0!important;word-spacing:0!important}}');"
+        "document.adoptedStyleSheets=[...document.adoptedStyleSheets,s];}})()",
+        font_size, cell_height));
+    run_javascript(script);
+}
+
 void TetronView::schedule_text_request()
 {
     // At most one request per timer period: a page that presents frames all
@@ -115,17 +142,71 @@ static u32 parse_color(String const& text, u32 fallback)
     return (color->red() << 16) | (color->green() << 8) | color->blue();
 }
 
+// A tree node id and its depth, for the walk in send_text().
+struct pair_t {
+    i64 id;
+    int depth;
+};
+
 void TetronView::send_text()
 {
     Vector<tetron_text_char> chars;
     double ratio = m_device_pixel_ratio;
 
+    // Overlays: previews, dialogs, banners and menus are usually boxes added
+    // to the page body after the main content: two or three levels below the
+    // document, smaller than most of the viewport. Such a box hides the text
+    // listed before it inside its bounds (the accessibility tree has no paint
+    // order, and the pixels can not tell covered text from the overlay's own).
+    struct Overlay {
+        i64 id;
+        size_t order;
+        Gfx::IntRect bounds;
+    };
+    Vector<Overlay> overlays;
+    HashMap<i64, size_t> order;
+    {
+        auto viewport = viewport_size();
+        double viewport_area = (viewport.width().value() / ratio) * (viewport.height().value() / ratio);
+        Vector<pair_t> stack;
+        if (auto const* root = m_tree.root())
+            stack.append({ root->id, 0 });
+        while (!stack.is_empty()) {
+            auto [id, depth] = stack.take_last();
+            auto const* n = m_tree.node(id);
+            if (!n)
+                continue;
+            order.set(id, order.size());
+            auto area = static_cast<double>(n->bounds.width()) * n->bounds.height();
+            if ((depth == 2 || depth == 3) && area > 0 && area < 0.6 * viewport_area)
+                overlays.append({ id, order.size() - 1, n->bounds });
+            for (size_t i = n->child_ids.size(); i > 0; --i)
+                stack.append({ n->child_ids[i - 1], depth + 1 });
+        }
+    }
+    auto is_inside = [&](i64 id, i64 ancestor) {
+        for (auto const* n = m_tree.node(id); n; n = m_tree.node(n->parent_id)) {
+            if (n->id == ancestor)
+                return true;
+        }
+        return false;
+    };
+
     for (auto id : m_tree.text_leaves_in_order()) {
         auto const* node = m_tree.node(id);
         if (!node || node->character_offsets.is_empty())
             continue;
-        // Text for screen readers only (visually hidden, clipped to a pixel).
-        if (node->bounds.width() <= 1 || node->bounds.height() <= 1)
+        // Text for screen readers only: visually hidden by clipping it, or an
+        // element around it, to a pixel or so.
+        auto is_hidden = [&] {
+            int depth = 0;
+            for (auto const* n = node; n && depth < 4; n = m_tree.node(n->parent_id), ++depth) {
+                if (n->bounds.width() <= 2 || n->bounds.height() <= 2)
+                    return true;
+            }
+            return false;
+        };
+        if (is_hidden())
             continue;
 
         // Style: color and background come with the text leaf. A link is an
@@ -162,6 +243,18 @@ void TetronView::send_text()
                 continue;
             int line_height = line < node->line_heights.size() ? node->line_heights[line] : node->bounds.height();
 
+            Gfx::IntPoint position { node->bounds.x() + offset.x(), node->bounds.y() + offset.y() + line_height / 2 };
+            auto leaf_order = order.get(id).value_or(0);
+            // Hidden: under a later overlay, or part of an overlay but outside
+            // its box (overlays clip their content, like this preview's text).
+            bool hidden = any_of(overlays, [&](auto const& overlay) {
+                if (is_inside(id, overlay.id))
+                    return !overlay.bounds.contains(position);
+                return overlay.order > leaf_order && overlay.bounds.contains(position);
+            });
+            if (hidden)
+                continue;
+
             tetron_text_char ch {};
             ch.x = static_cast<i32>((node->bounds.x() + offset.x()) * ratio);
             ch.y = static_cast<i32>((node->bounds.y() + offset.y()) * ratio);
@@ -169,6 +262,9 @@ void TetronView::send_text()
             ch.fg = fg;
             ch.bg = bg;
             ch.flags = flags;
+            // One run per line of one text node: the UI keeps a run's
+            // characters in consecutive cells.
+            ch.run = static_cast<u32>(pair_int_hash(static_cast<u32>(id), static_cast<u32>(line)));
             StringBuilder builder;
             builder.append_code_point(code_point);
             auto utf8 = builder.string_view();
@@ -199,26 +295,45 @@ void TetronView::did_accept_presented_backing_store(i32, Gfx::IntRect)
 
 void TetronView::send_frame()
 {
-    auto frame = backing_stores().displayed_frame();
-    if (!frame.has_value() || !frame->shared_image_buffer) {
+    // Frames in CPU memory are read directly. Frames in GPU memory (the
+    // Compositor decides, even when asked for CPU memory) come as a snapshot
+    // the Compositor reads back for us.
+    if (auto frame = backing_stores().displayed_frame(); frame.has_value() && frame->shared_image_buffer) {
+        if (auto bitmap = frame->shared_image_buffer->bitmap_if_present()) {
+            send_bitmap(*bitmap);
+            return;
+        }
+    }
+    request_snapshot();
+}
+
+void TetronView::request_snapshot()
+{
+    if (m_snapshot_in_flight) {
+        m_snapshot_wanted = true;
         return;
     }
-    auto bitmap = frame->shared_image_buffer->bitmap_if_present();
-    if (!bitmap) {
-        // The request for frames in CPU memory goes to the Compositor only if
-        // it already runs; the view can be made before it starts. Send the
-        // request again (the setter ignores an unchanged value, hence the toggle).
-        set_presents_from_cpu_memory(false);
-        set_presents_from_cpu_memory(true);
-        return;
-    }
-    // The UI reads BGRA; convert the rare RGBA frame.
-    if (bitmap->format() == Gfx::BitmapFormat::RGBA8888) {
-        auto size = bitmap->size();
+    m_snapshot_in_flight = true;
+    take_frame_snapshot([weak_this = make_weak_ptr<TetronView>()](Optional<Gfx::ShareableBitmap> snapshot) {
+        if (!weak_this)
+            return;
+        weak_this->m_snapshot_in_flight = false;
+        if (snapshot.has_value() && snapshot->is_valid())
+            weak_this->send_bitmap(*snapshot->bitmap());
+        if (exchange(weak_this->m_snapshot_wanted, false))
+            weak_this->request_snapshot();
+    });
+}
+
+void TetronView::send_bitmap(Gfx::Bitmap const& bitmap)
+{
+    // The UI reads BGRA; convert an RGBA frame.
+    if (bitmap.format() == Gfx::BitmapFormat::RGBA8888) {
+        auto size = bitmap.size();
         Vector<u8> pixels;
         pixels.resize(size.width() * size.height() * 4);
         for (int y = 0; y < size.height(); ++y) {
-            auto const* row = reinterpret_cast<u8 const*>(bitmap->scanline(y));
+            auto const* row = reinterpret_cast<u8 const*>(bitmap.scanline(y));
             for (int x = 0; x < size.width(); ++x) {
                 auto* out = &pixels[(y * size.width() + x) * 4];
                 out[0] = row[x * 4 + 2];
@@ -230,7 +345,7 @@ void TetronView::send_frame()
         tetron_ui_frame(m_ui, 0, pixels.data(), size.width(), size.height(), size.width() * 4);
         return;
     }
-    tetron_ui_frame(m_ui, 0, reinterpret_cast<u8 const*>(bitmap->scanline(0)), bitmap->width(), bitmap->height(), bitmap->pitch());
+    tetron_ui_frame(m_ui, 0, reinterpret_cast<u8 const*>(bitmap.scanline(0)), bitmap.width(), bitmap.height(), bitmap.pitch());
 }
 
 void TetronView::apply_viewport()

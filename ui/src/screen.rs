@@ -38,7 +38,16 @@ pub struct TextChar {
     /// None: the page pixels decide the background.
     pub bg: Option<Color>,
     pub flags: u32,
+    /// Same for the characters of one line of one text node.
+    pub run: u32,
 }
+
+/// Luma difference (0..255) within a glyph's cells that counts as ink: below
+/// it the cells are one flat color and the glyph is not visible there.
+const INK_THRESHOLD: i32 = 12;
+
+/// How far right a run may move to avoid text already drawn in its row.
+const MAX_SHIFT: u32 = 2;
 
 /// Squared distance between two colors.
 fn distance(a: Color, b: Color) -> i32 {
@@ -115,44 +124,126 @@ impl Screen {
 
     /// Draw page text over the page cells of rows `top..top + rows`.
     ///
-    /// A character goes to the cell under the middle of its line. Pages use
-    /// fonts about one cell wide (the layout width is the terminal's), but not
-    /// exactly: when a character lands on a cell already taken in its row, it
-    /// moves to the next free cell, so words stay whole instead of losing
-    /// letters. The cell background is the page's text background when known,
-    /// else the sampled page color most unlike the text color (the samples
-    /// under a glyph mix glyph and background pixels).
+    /// For each character:
+    /// 1. Where the page drew it: the cells under its glyph (from its position,
+    ///    to the next character of its run, over its line height).
+    /// 2. Ink test, per run: if the page pixels under a run's glyphs are all
+    ///    one color, the text is not visible (covered by a popover or a menu,
+    ///    or text the tree still has but the page no longer shows), so it is
+    ///    not drawn.
+    /// 3. The glyph cells are painted with the background, so the blurred
+    ///    glyph pixels do not show beside the character.
+    /// 4. Placement: the first character of a run goes to the cell under its
+    ///    glyph, or up to MAX_SHIFT cells right of it when that cell already
+    ///    has text; the others follow in consecutive cells, so large text is
+    ///    not spread out with gaps and small text keeps its letters. With the
+    ///    cell font stylesheet every character is one cell, so this is exact.
     pub fn draw_page_text(&self, cells: &mut [Cell], text: &[TextChar], top: u32, rows: u32) {
         let rows = rows.min(self.rows.saturating_sub(top));
-        let mut next_free = vec![0u32; rows as usize];
+        let at = |col: u32, row: u32| ((top + row) * self.cols + col) as usize;
+        // Cells taken by text drawn so far (page area only).
+        let mut taken = vec![false; (rows * self.cols) as usize];
+        // End column and row of the last placed character, per run.
+        let mut last: Option<(u32, u32, u32)> = None;
+        let mut placed = Vec::with_capacity(text.len());
+        let luma = |c: Color| (c.r as i32 * 299 + c.g as i32 * 587 + c.b as i32 * 114) / 1000;
+
+        // Ink per run: the luma range over the cells under all of a run's
+        // glyphs. Per character it would miss round letters, which blur
+        // evenly over a cell; a word or line always shows some contrast
+        // unless it is covered.
+        let mut run_luma: std::collections::HashMap<u32, (i32, i32)> = std::collections::HashMap::new();
         for ch in text {
+            if ch.text == " " || ch.x < 0 || ch.y < 0 {
+                continue;
+            }
+            let (col, row) = (ch.x as u32 / CELL_W, (ch.y + ch.height / 2) as u32 / CELL_H);
+            if col >= self.cols || row >= rows {
+                continue;
+            }
+            let (a, b, c, d) = cells[at(col, row)].quadrant;
+            let entry = run_luma.entry(ch.run).or_insert((i32::MAX, i32::MIN));
+            for q in [a, b, c, d] {
+                let l = luma(q);
+                entry.0 = entry.0.min(l);
+                entry.1 = entry.1.max(l);
+            }
+        }
+
+        for (i, ch) in text.iter().enumerate() {
             let middle = ch.y + ch.height / 2;
-            if ch.x < 0 || middle < 0 {
+            if ch.x < 0 || middle < 0 || (middle as u32 / CELL_H) >= rows {
                 continue;
             }
+
+            // 1. Glyph cells: columns to the next character of the run.
+            let first_col = (ch.x as u32 / CELL_W).min(self.cols - 1);
+            let next_x = text.get(i + 1).filter(|n| n.run == ch.run && n.y == ch.y).map(|n| n.x).unwrap_or(ch.x + CELL_W as i32);
+            let last_col = ((next_x.max(ch.x + 1) - 1) as u32 / CELL_W).clamp(first_col, self.cols - 1);
+            let first_row = (ch.y.max(0) as u32 / CELL_H).min(rows - 1);
+            let last_row = ((ch.y + ch.height - 1).max(0) as u32 / CELL_H).min(rows - 1);
+
+            // 4 (first part). Placement column, so a run keeps going even
+            // past a character that is not drawn.
             let row = middle as u32 / CELL_H;
-            if row >= rows {
-                continue;
+            let col = match last {
+                Some((run, end, r)) if run == ch.run && r == row => end,
+                _ => {
+                    let free = (first_col..(first_col + MAX_SHIFT + 1).min(self.cols)).find(|&c| !taken[(row * self.cols + c) as usize]);
+                    free.unwrap_or(first_col)
+                }
+            };
+            let width = if ch.text == " " { 1 } else { ch.text.width().max(1) as u32 };
+            last = Some((ch.run, col + width, row));
+            for c in col..(col + width).min(self.cols) {
+                taken[(row * self.cols + c) as usize] = true;
             }
-            let col = (ch.x as u32 / CELL_W).max(next_free[row as usize]);
-            // A space keeps its cell between two words but draws nothing, so
-            // the page pixels stay visible there.
             if ch.text == " " {
-                next_free[row as usize] = col + 1;
                 continue;
             }
-            let width = ch.text.width().max(1) as u32;
+
+            // 2. Ink test for the run; and the background: the sampled color
+            // under the glyph most unlike the text color.
+            if !run_luma.get(&ch.run).map_or(false, |(lo, hi)| hi - lo > INK_THRESHOLD) {
+                continue;
+            }
+            let mut lightest = (0i32, Color::new(255, 255, 255));
+            for r in first_row..=last_row {
+                for c in first_col..=last_col {
+                    let (a, b, cc, d) = cells[at(c, r)].quadrant;
+                    for q in [a, b, cc, d] {
+                        let far = distance(q, ch.fg);
+                        if far > lightest.0 {
+                            lightest = (far, q);
+                        }
+                    }
+                }
+            }
+            let bg = ch.bg.unwrap_or(lightest.1);
+            placed.push((ch, col, row, width, bg, first_col, last_col, first_row, last_row));
+        }
+
+        // 3. Clear every drawn character's glyph cells first, then 4. draw,
+        // so clearing one glyph never wipes a character already drawn.
+        for &(_, _, _, _, bg, c0, c1, r0, r1) in &placed {
+            for r in r0..=r1 {
+                for c in c0..=c1 {
+                    let cell = &mut cells[at(c, r)];
+                    if cell.grapheme.is_none() {
+                        cell.quadrant = (bg, bg, bg, bg);
+                    }
+                }
+            }
+        }
+        for &(ch, col, row, width, bg, ..) in &placed {
             if col + width > self.cols {
                 continue;
             }
             for i in 0..width {
-                let cell = &mut cells[((top + row) * self.cols + col + i) as usize];
-                let (a, b, c, d) = cell.quadrant;
-                let bg = ch.bg.unwrap_or_else(|| *[a, b, c, d].iter().max_by_key(|q| distance(**q, ch.fg)).unwrap());
+                let cell = &mut cells[at(col + i, row)];
                 cell.quadrant = (bg, bg, bg, bg);
                 cell.grapheme = Some(Arc::new(Grapheme { char: ch.text.clone(), index: i as usize, width: width as usize, color: ch.fg }));
             }
-            next_free[row as usize] = col + width;
         }
     }
 
@@ -213,7 +304,7 @@ mod tests {
     use super::*;
 
     fn ch(x: i32, y: i32, text: &str) -> TextChar {
-        TextChar { x, y, height: 4, text: text.into(), fg: Color::new(0, 0, 0), bg: None, flags: 0 }
+        TextChar { x, y, height: 4, text: text.into(), fg: Color::new(0, 0, 0), bg: None, flags: 0, run: y as u32 }
     }
 
     fn row_text(screen: &Screen, cells: &[Cell], row: u32) -> String {
@@ -224,16 +315,60 @@ mod tests {
             .to_owned()
     }
 
+    /// A grid with "ink" (a dark sample) in every page cell, so text is visible.
+    fn inked(screen: &Screen) -> Vec<Cell> {
+        let mut cells = screen.blank(Color::new(255, 255, 255));
+        for cell in cells.iter_mut() {
+            cell.quadrant.0 = Color::new(0, 0, 0);
+        }
+        cells
+    }
+
     #[test]
     fn text_lands_in_cells_and_squeezes() {
         let mut screen = Screen::new(File::create("/dev/null").unwrap()).unwrap();
         screen.resize(10, 3);
-        let mut cells = screen.blank(Color::new(255, 255, 255));
-        // "abc" with glyphs narrower than a cell (1 device px apart): no letter lost.
+        let mut cells = inked(&screen);
+        // "ab c" with glyphs narrower than a cell (1 device px apart): no letter lost.
         let text = [ch(0, 0, "a"), ch(1, 0, "b"), ch(2, 0, " "), ch(3, 0, "c"), ch(8, 4, "x")];
         screen.draw_page_text(&mut cells, &text, 1, 2);
         assert_eq!(row_text(&screen, &cells, 1), "ab c");
         assert_eq!(row_text(&screen, &cells, 2), "    x");
+    }
+
+    #[test]
+    fn large_text_is_not_spread_out() {
+        let mut screen = Screen::new(File::create("/dev/null").unwrap()).unwrap();
+        screen.resize(20, 3);
+        let mut cells = inked(&screen);
+        // Glyphs two cells apart (a large font): consecutive cells.
+        let text = [ch(0, 0, "B"), ch(4, 0, "i"), ch(8, 0, "g")];
+        screen.draw_page_text(&mut cells, &text, 1, 2);
+        assert_eq!(row_text(&screen, &cells, 1), "Big");
+    }
+
+    #[test]
+    fn text_listed_later_but_further_left_keeps_its_place() {
+        let mut screen = Screen::new(File::create("/dev/null").unwrap()).unwrap();
+        screen.resize(12, 3);
+        let mut cells = inked(&screen);
+        // A sidebar on the right comes first in the tree, the article after.
+        let mut right = ch(16, 0, "R");
+        right.run = 1;
+        let mut left = ch(0, 0, "L");
+        left.run = 2;
+        screen.draw_page_text(&mut cells, &[right, left], 1, 2);
+        assert_eq!(row_text(&screen, &cells, 1), "L       R");
+    }
+
+    #[test]
+    fn covered_text_is_not_drawn() {
+        let mut screen = Screen::new(File::create("/dev/null").unwrap()).unwrap();
+        screen.resize(10, 3);
+        // Flat page pixels: a popover covers the text.
+        let mut cells = screen.blank(Color::new(255, 255, 255));
+        screen.draw_page_text(&mut cells, &[ch(0, 0, "a")], 1, 2);
+        assert_eq!(row_text(&screen, &cells, 1), "");
     }
 
     #[test]

@@ -30,7 +30,10 @@ private:
     virtual void did_accept_presented_backing_store(i32 bitmap_id, Gfx::IntRect damage_rect) override;
 
     void send_frame();
+    void send_bitmap(Gfx::Bitmap const&);
+    void request_snapshot();
     void send_page_state();
+    void apply_cell_fonts();
     void apply_viewport();
 
     // Page text comes from the accessibility tree: every text leaf with the
@@ -41,6 +44,10 @@ private:
 
     tetron_ui* m_ui { nullptr };
     bool m_frame_scheduled { false };
+    // Frame snapshots from the Compositor, when frames are GPU memory: one in
+    // flight at a time, and another after it if newer frames came meanwhile.
+    bool m_snapshot_in_flight { false };
+    bool m_snapshot_wanted { false };
     bool m_loading { false };
     ByteString m_title;
     WebView::AccessibilityTreeManager m_tree;

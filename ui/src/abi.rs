@@ -42,6 +42,7 @@ pub struct CTextChar {
     fg: u32,
     bg: u32,
     flags: u32,
+    run: u32,
 }
 
 const NO_BG: u32 = 0xFF00_0000;
@@ -71,6 +72,7 @@ pub struct TetronUi {
     shared: Arc<Shared>,
     ui_thread: Option<JoinHandle<()>>,
     start_url: CString,
+    cell_fonts: bool,
     /// Text of the message last returned by tetron_ui_poll, kept alive until the next poll.
     last_text: Option<CString>,
 }
@@ -195,6 +197,7 @@ pub extern "C" fn tetron_ui_start(terminal_fd: c_int, wake_fd: c_int, argc: c_in
         shared,
         ui_thread: Some(ui_thread),
         start_url: CString::new(url).unwrap_or_default(),
+        cell_fonts: !args.iter().any(|a| a == "--no-cell-fonts"),
         last_text: None,
     }))
 }
@@ -257,6 +260,11 @@ pub extern "C" fn tetron_ui_viewport(ptr: *mut TetronUi, width: *mut u32, height
 }
 
 #[no_mangle]
+pub extern "C" fn tetron_ui_cell_fonts(ptr: *mut TetronUi) -> bool {
+    ui(ptr).map_or(true, |ui| ui.cell_fonts)
+}
+
+#[no_mangle]
 pub extern "C" fn tetron_ui_start_url(ptr: *mut TetronUi) -> *const c_char {
     ui(ptr).map_or(std::ptr::null(), |ui| ui.start_url.as_ptr())
 }
@@ -273,6 +281,14 @@ pub extern "C" fn tetron_ui_frame(ptr: *mut TetronUi, _tab: u32, bgra: *const u8
     for y in 0..height as usize {
         let src = unsafe { std::slice::from_raw_parts(bgra.add(y * stride as usize), row) };
         pixels.extend_from_slice(src);
+    }
+    // Debugging aid: TETRON_DUMP_FRAME=path.ppm writes each frame as seen by the UI.
+    if let Ok(path) = std::env::var("TETRON_DUMP_FRAME") {
+        let mut ppm = format!("P6\n{width} {height}\n255\n").into_bytes();
+        for px in pixels.chunks_exact(4) {
+            ppm.extend_from_slice(&[px[2], px[1], px[0]]);
+        }
+        let _ = std::fs::write(path, ppm);
     }
     send(ui, Event::Frame(Frame { width, height, pixels }));
 }
@@ -312,6 +328,7 @@ pub extern "C" fn tetron_ui_page_text(ptr: *mut TetronUi, _tab: u32, chars: *con
             fg: rgb(c.fg),
             bg: if c.bg == NO_BG { None } else { Some(rgb(c.bg)) },
             flags: c.flags,
+            run: c.run,
         })
         .filter(|c| !c.text.is_empty())
         .collect();
