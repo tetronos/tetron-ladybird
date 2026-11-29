@@ -63,6 +63,7 @@ enum tetron_key {
     TETRON_KEY_END,
     TETRON_KEY_PAGE_UP,
     TETRON_KEY_PAGE_DOWN,
+    TETRON_KEY_F1, /* F1..F12 are TETRON_KEY_F1 + 0..11 */
 };
 
 enum tetron_button {

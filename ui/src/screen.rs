@@ -138,13 +138,31 @@ impl Screen {
     ///    has text; the others follow in consecutive cells, so large text is
     ///    not spread out with gaps and small text keeps its letters. With the
     ///    cell font stylesheet every character is one cell, so this is exact.
+    ///    A run stops where another run starts in the same row: text the page
+    ///    clips (a table cell, an ellipsis) then ends where the next column
+    ///    begins, as on screen, instead of running into it.
     pub fn draw_page_text(&self, cells: &mut [Cell], text: &[TextChar], top: u32, rows: u32) {
         let rows = rows.min(self.rows.saturating_sub(top));
         let at = |col: u32, row: u32| ((top + row) * self.cols + col) as usize;
         // Cells taken by text drawn so far (page area only).
         let mut taken = vec![false; (rows * self.cols) as usize];
-        // End column and row of the last placed character, per run.
-        let mut last: Option<(u32, u32, u32)> = None;
+        // Where each run starts: (row, col) -> run. A run that reaches the
+        // start of another run in its row stops there.
+        let mut run_starts: std::collections::HashMap<(u32, u32), u32> = std::collections::HashMap::new();
+        {
+            let mut seen = std::collections::HashSet::new();
+            for ch in text {
+                if ch.text == " " || ch.x < 0 || ch.y + ch.height / 2 < 0 || !seen.insert(ch.run) {
+                    continue;
+                }
+                let (col, row) = (ch.x as u32 / CELL_W, (ch.y + ch.height / 2) as u32 / CELL_H);
+                run_starts.entry((row, col)).or_insert(ch.run);
+            }
+        }
+        let mut stopped = std::collections::HashSet::new();
+
+        // Run, end column, row and glyph x of the last placed character.
+        let mut last: Option<(u32, u32, u32, i32)> = None;
         let mut placed = Vec::with_capacity(text.len());
         let luma = |c: Color| (c.r as i32 * 299 + c.g as i32 * 587 + c.b as i32 * 114) / 1000;
 
@@ -186,15 +204,24 @@ impl Screen {
             // 4 (first part). Placement column, so a run keeps going even
             // past a character that is not drawn.
             let row = middle as u32 / CELL_H;
+            // Right-to-left text (glyph x going down) keeps its own positions.
             let col = match last {
-                Some((run, end, r)) if run == ch.run && r == row => end,
+                Some((run, end, r, prev_x)) if run == ch.run && r == row && ch.x >= prev_x => end,
                 _ => {
                     let free = (first_col..(first_col + MAX_SHIFT + 1).min(self.cols)).find(|&c| !taken[(row * self.cols + c) as usize]);
                     free.unwrap_or(first_col)
                 }
             };
+            if stopped.contains(&ch.run) {
+                continue;
+            }
+            let continues = matches!(last, Some((run, ..)) if run == ch.run);
+            if continues && run_starts.get(&(row, col)).map_or(false, |&other| other != ch.run) {
+                stopped.insert(ch.run);
+                continue;
+            }
             let width = if ch.text == " " { 1 } else { ch.text.width().max(1) as u32 };
-            last = Some((ch.run, col + width, row));
+            last = Some((ch.run, col + width, row, ch.x));
             for c in col..(col + width).min(self.cols) {
                 taken[(row * self.cols + c) as usize] = true;
             }
@@ -359,6 +386,33 @@ mod tests {
         left.run = 2;
         screen.draw_page_text(&mut cells, &[right, left], 1, 2);
         assert_eq!(row_text(&screen, &cells, 1), "L       R");
+    }
+
+    #[test]
+    fn right_to_left_text_keeps_its_positions() {
+        let mut screen = Screen::new(File::create("/dev/null").unwrap()).unwrap();
+        screen.resize(10, 3);
+        let mut cells = inked(&screen);
+        // Logical order, drawn right to left: c at 0, b at 1, a at 2 (cells).
+        let text = [ch(4, 0, "a"), ch(2, 0, "b"), ch(0, 0, "c")];
+        screen.draw_page_text(&mut cells, &text, 1, 2);
+        assert_eq!(row_text(&screen, &cells, 1), "cba");
+    }
+
+    #[test]
+    fn clipped_text_stops_at_the_next_column() {
+        let mut screen = Screen::new(File::create("/dev/null").unwrap()).unwrap();
+        screen.resize(12, 3);
+        let mut cells = inked(&screen);
+        // "abcdef" overflows its cell; "XY" starts at column 3.
+        let mut text: Vec<TextChar> = "abcdef".chars().enumerate().map(|(i, c)| ch(i as i32 * 2, 0, &c.to_string())).collect();
+        let mut x = ch(6, 0, "X");
+        x.run = 9;
+        let mut y = ch(8, 0, "Y");
+        y.run = 9;
+        text.extend([x, y]);
+        screen.draw_page_text(&mut cells, &text, 1, 2);
+        assert_eq!(row_text(&screen, &cells, 1), "abcXY");
     }
 
     #[test]

@@ -10,9 +10,8 @@
 
 /// Non-character keys, same values as `enum tetron_key` in tetron_ui.h.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u32)]
 pub enum Key {
-    None = 0,
+    None,
     Up,
     Down,
     Left,
@@ -26,6 +25,31 @@ pub enum Key {
     End,
     PageUp,
     PageDown,
+    /// F1..F12: `Key::F1 as u32 + n - 1` on the ABI.
+    F(u8),
+}
+
+impl Key {
+    /// The value of `enum tetron_key` in tetron_ui.h.
+    pub fn abi(self) -> u32 {
+        match self {
+            Key::None => 0,
+            Key::Up => 1,
+            Key::Down => 2,
+            Key::Left => 3,
+            Key::Right => 4,
+            Key::Backspace => 5,
+            Key::Enter => 6,
+            Key::Tab => 7,
+            Key::Escape => 8,
+            Key::Delete => 9,
+            Key::Home => 10,
+            Key::End => 11,
+            Key::PageUp => 12,
+            Key::PageDown => 13,
+            Key::F(n) => 14 + n as u32 - 1,
+        }
+    }
 }
 
 /// Modifier bits, same values as `enum tetron_modifier` in tetron_ui.h.
@@ -188,6 +212,10 @@ fn ss3_key(c: u8) -> Option<Key> {
         b'D' => Key::Left,
         b'H' => Key::Home,
         b'F' => Key::End,
+        b'P' => Key::F(1),
+        b'Q' => Key::F(2),
+        b'R' => Key::F(3),
+        b'S' => Key::F(4),
         _ => return None,
     })
 }
@@ -238,7 +266,7 @@ fn parse_csi(b: &[u8]) -> Step {
     let mods = xterm_mods(params.get(1).copied().unwrap_or(1));
 
     let k = match fin {
-        b'A' | b'B' | b'C' | b'D' | b'H' | b'F' => ss3_key(fin),
+        b'A' | b'B' | b'C' | b'D' | b'H' | b'F' | b'P' | b'Q' | b'R' | b'S' => ss3_key(fin),
         b'Z' => return Step::Event(len, key(Key::Tab, SHIFT)),
         b'I' => return Step::Event(len, Input::Focus(true)),
         b'O' => return Step::Event(len, Input::Focus(false)),
@@ -248,6 +276,19 @@ fn parse_csi(b: &[u8]) -> Step {
             3 => Some(Key::Delete),
             5 => Some(Key::PageUp),
             6 => Some(Key::PageDown),
+            // F5..F12 (xterm numbering skips 16 and 22).
+            15 => Some(Key::F(5)),
+            17 => Some(Key::F(6)),
+            18 => Some(Key::F(7)),
+            19 => Some(Key::F(8)),
+            20 => Some(Key::F(9)),
+            21 => Some(Key::F(10)),
+            23 => Some(Key::F(11)),
+            24 => Some(Key::F(12)),
+            11 => Some(Key::F(1)),
+            12 => Some(Key::F(2)),
+            13 => Some(Key::F(3)),
+            14 => Some(Key::F(4)),
             200 => return Step::PasteStart(len),
             _ => None,
         },
@@ -356,6 +397,7 @@ mod tests {
             key(Key::End, 0)
         ]);
         assert_eq!(p(b"\x1b[Z"), [key(Key::Tab, SHIFT)]);
+        assert_eq!(p(b"\x1bOP\x1b[17~\x1b[24~"), [key(Key::F(1), 0), key(Key::F(6), 0), key(Key::F(12), 0)]);
     }
 
     #[test]

@@ -1,8 +1,9 @@
 //! Browser UI state and behaviour: what the top bar and status line show, what
 //! a click or key does, and the messages that go to the engine.
 //!
-//! Layout (rows): 0 top bar (navigation buttons, then the page title or URL),
-//! 1..rows-1 the page, rows-1 the status line (URL editor, link under the
+//! Layout (rows): 0 top bar (navigation buttons, then the address field with
+//! the URL: click it, or Ctrl+L, Alt+D or F6, to type a URL or search),
+//! 1..rows-1 the page, rows-1 the status line (page title, link under the
 //! mouse, notices). Mouse first: every action has a button; keys are a second
 //! path.
 
@@ -51,6 +52,10 @@ const BUTTON_OFF: Color = Color::new(160, 160, 160);
 const STATUS_BG: Color = Color::new(245, 245, 245);
 const STATUS_FG: Color = Color::new(70, 70, 70);
 const NOTICE_FG: Color = Color::new(150, 60, 0);
+const FIELD_BG: Color = Color::new(255, 255, 255);
+const FIELD_FG: Color = Color::new(20, 20, 20);
+const SELECTION_BG: Color = Color::new(51, 103, 214);
+const SELECTION_FG: Color = Color::new(255, 255, 255);
 
 /// What a top bar button does.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -71,10 +76,29 @@ struct Page {
     hovered_link: Option<String>,
 }
 
-/// URL being typed in the status line: the text and the cursor (char index).
+/// URL being typed in the address field: the text, the cursor (char index),
+/// and whether all of it is selected (as when the field is first clicked:
+/// typing then replaces the URL, as in a desktop browser).
 struct Editor {
     text: Vec<char>,
     cursor: usize,
+    selected: bool,
+}
+
+impl Editor {
+    /// Drop the text if it is all selected, before typing over it.
+    fn replace_selection(&mut self) {
+        if std::mem::take(&mut self.selected) {
+            self.text.clear();
+            self.cursor = 0;
+        }
+    }
+
+    fn insert(&mut self, c: char) {
+        self.replace_selection();
+        self.text.insert(self.cursor, c);
+        self.cursor += 1;
+    }
 }
 
 pub struct App {
@@ -107,7 +131,7 @@ impl App {
         };
         // Nothing to show yet: start in the URL editor so typing goes somewhere.
         if start_url == "about:blank" {
-            app.editor = Some(Editor { text: Vec::new(), cursor: 0 });
+            app.editor = Some(Editor { text: Vec::new(), cursor: 0, selected: false });
         }
         app
     }
@@ -180,12 +204,7 @@ impl App {
         match event {
             Input::Key { ch, key, mods } => self.key(ch, key, mods),
             Input::Paste(text) => match self.editor.as_mut() {
-                Some(editor) => {
-                    for c in text.chars().filter(|c| !c.is_control()) {
-                        editor.text.insert(editor.cursor, c);
-                        editor.cursor += 1;
-                    }
-                }
+                Some(editor) => text.chars().filter(|c| !c.is_control()).for_each(|c| editor.insert(c)),
                 None => self.send(Msg { kind: kind::PASTE, text: Some(text), ..Default::default() }),
             },
             Input::Mouse { kind: mouse, button, col, row, mods } => self.mouse(mouse, button, col, row, mods),
@@ -216,10 +235,11 @@ impl App {
         }
     }
 
+    /// Focus the address field with the URL selected.
     fn edit_url(&mut self) {
-        let text: Vec<char> = self.page.url.chars().collect();
+        let text: Vec<char> = if self.page.url == "about:blank" { Vec::new() } else { self.page.url.chars().collect() };
         let cursor = text.len();
-        self.editor = Some(Editor { text, cursor });
+        self.editor = Some(Editor { text, cursor, selected: true });
     }
 
     fn mouse(&mut self, mouse: MouseKind, button: u32, col: u32, row: u32, mods: u32) {
@@ -232,11 +252,8 @@ impl App {
             }
             return;
         }
-        // Status line: a click edits the URL.
+        // Status line: nothing to click yet.
         if row == self.size.rows - 1 {
-            if mouse == MouseKind::Up && button == input::LEFT && self.editor.is_none() {
-                self.edit_url();
-            }
             return;
         }
         // Page: a click there ends URL editing, as in a desktop browser.
@@ -263,6 +280,7 @@ impl App {
                     }
                 }
                 Key::Escape => self.editor = None,
+                Key::Backspace | Key::Delete if editor.selected => editor.replace_selection(),
                 Key::Backspace if editor.cursor > 0 => {
                     editor.cursor -= 1;
                     editor.text.remove(editor.cursor);
@@ -270,19 +288,22 @@ impl App {
                 Key::Delete if editor.cursor < editor.text.len() => {
                     editor.text.remove(editor.cursor);
                 }
-                Key::Left => editor.cursor = editor.cursor.saturating_sub(1),
-                Key::Right => editor.cursor = (editor.cursor + 1).min(editor.text.len()),
-                Key::Home => editor.cursor = 0,
-                Key::End => editor.cursor = editor.text.len(),
+                Key::Left | Key::Home => {
+                    editor.cursor = if key == Key::Home || editor.selected { 0 } else { editor.cursor.saturating_sub(1) };
+                    editor.selected = false;
+                }
+                Key::Right | Key::End => {
+                    editor.cursor = if key == Key::End || editor.selected { editor.text.len() } else { (editor.cursor + 1).min(editor.text.len()) };
+                    editor.selected = false;
+                }
+                Key::None if mods & CTRL != 0 && ch == 'a' => editor.selected = true,
                 Key::None if mods & CTRL != 0 && ch == 'u' => {
                     editor.text.clear();
                     editor.cursor = 0;
+                    editor.selected = false;
                 }
                 Key::None if mods & CTRL != 0 && ch == 'q' => self.quit(),
-                Key::None if mods & (CTRL | ALT) == 0 && !ch.is_control() => {
-                    editor.text.insert(editor.cursor, ch);
-                    editor.cursor += 1;
-                }
+                Key::None if mods & (CTRL | ALT) == 0 && !ch.is_control() => editor.insert(ch),
                 _ => (),
             }
             return;
@@ -291,11 +312,11 @@ impl App {
         // Browser shortcuts; everything else goes to the page.
         match (key, ch, mods) {
             (Key::None, 'q', CTRL) => self.quit(),
-            (Key::None, 'l', CTRL) => self.edit_url(),
+            (Key::None, 'l', CTRL) | (Key::None, 'd', ALT) | (Key::F(6), _, 0) => self.edit_url(),
             (Key::None, 'r', CTRL) => self.send(Msg { kind: kind::RELOAD, ..Default::default() }),
             (Key::Left, _, ALT) => self.press(Button::Back),
             (Key::Right, _, ALT) => self.press(Button::Forward),
-            _ => self.send(Msg { kind: kind::KEY, a: ch as i32, b: key as i32, modifiers: mods, ..Default::default() }),
+            _ => self.send(Msg { kind: kind::KEY, a: ch as i32, b: key.abi() as i32, modifiers: mods, ..Default::default() }),
         }
     }
 
@@ -332,30 +353,41 @@ impl App {
             self.buttons.push((x, x + width, button));
             x += width;
         }
+        // Address field: the rest of the bar, the URL in it; while editing,
+        // the typed text with the cursor, all of it highlighted when selected.
         x += 1;
-        let title = if self.page.title.is_empty() { &self.page.url } else { &self.page.title };
-        let width = screen.draw_text(&mut cells, x, 0, title, BAR_FG, BAR_BG, cols.saturating_sub(x + 1));
-        self.buttons.push((x, x + width.max(1), Button::EditUrl));
-
-        // Status line: editor, or a recent notice, or the link under the mouse, or the URL.
-        let row = self.size.rows - 1;
-        screen.fill(&mut cells, 0, row, cols, STATUS_BG);
+        let field_end = cols.saturating_sub(1);
+        let field_width = field_end.saturating_sub(x);
+        screen.fill(&mut cells, x, 0, field_width, FIELD_BG);
+        self.buttons.push((x, field_end.max(x + 1), Button::EditUrl));
+        let text_x = x + 1;
+        let room = field_width.saturating_sub(2);
         let mut cursor = None;
         if let Some(editor) = &self.editor {
-            let prompt = " Go to: ";
-            let used = screen.draw_text(&mut cells, 0, row, prompt, STATUS_FG, STATUS_BG, cols);
             // Scroll the text so the cursor stays visible.
-            let room = cols.saturating_sub(used + 1) as usize;
-            let start = editor.cursor.saturating_sub(room);
+            let start = editor.cursor.saturating_sub(room as usize);
             let shown: String = editor.text[start..].iter().collect();
-            screen.draw_text(&mut cells, used, row, &shown, BAR_FG, STATUS_BG, cols - used);
-            cursor = Some(Point::new((used + (editor.cursor - start) as u32) as i32, row as i32));
-        } else if let Some((text, at)) = self.notice.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(5)) {
-            let _ = at;
-            screen.draw_text(&mut cells, 1, row, text, NOTICE_FG, STATUS_BG, cols - 1);
+            let (fg, bg) = if editor.selected && !editor.text.is_empty() { (SELECTION_FG, SELECTION_BG) } else { (FIELD_FG, FIELD_BG) };
+            screen.draw_text(&mut cells, text_x, 0, &shown, fg, bg, room);
+            cursor = Some(Point::new((text_x + (editor.cursor - start) as u32) as i32, 0));
         } else {
-            let text = self.page.hovered_link.as_deref().unwrap_or(&self.page.url);
-            screen.draw_text(&mut cells, 1, row, text, STATUS_FG, STATUS_BG, cols - 1);
+            let url = if self.page.url == "about:blank" { "" } else { self.page.url.as_str() };
+            if url.is_empty() {
+                screen.draw_text(&mut cells, text_x, 0, "Type a URL or search", BUTTON_OFF, FIELD_BG, room);
+            } else {
+                screen.draw_text(&mut cells, text_x, 0, url, FIELD_FG, FIELD_BG, room);
+            }
+        }
+
+        // Status line: a recent notice, or the link under the mouse, or the page title.
+        let row = self.size.rows - 1;
+        screen.fill(&mut cells, 0, row, cols, STATUS_BG);
+        if let Some((text, _)) = self.notice.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(5)) {
+            screen.draw_text(&mut cells, 1, row, text, NOTICE_FG, STATUS_BG, cols - 1);
+        } else if let Some(link) = &self.page.hovered_link {
+            screen.draw_text(&mut cells, 1, row, link, STATUS_FG, STATUS_BG, cols - 1);
+        } else {
+            screen.draw_text(&mut cells, 1, row, &self.page.title, STATUS_FG, STATUS_BG, cols - 1);
         }
 
         screen.present(cells, cursor)
@@ -387,8 +419,8 @@ mod tests {
     #[test]
     fn typing_a_url() {
         let mut app = app();
+        // Ctrl+L selects the URL; typing replaces it.
         app.handle(Input::Key { ch: 'l', key: Key::None, mods: CTRL });
-        app.handle(Input::Key { ch: 'u', key: Key::None, mods: CTRL });
         for c in "wikipedia.org".chars() {
             app.handle(Input::Key { ch: c, key: Key::None, mods: 0 });
         }
@@ -401,5 +433,53 @@ mod tests {
         let mut app = app();
         app.handle(Input::Key { ch: 'x', key: Key::None, mods: 0 });
         assert_eq!(app.take_messages(), [Msg { kind: kind::KEY, a: 'x' as i32, ..Default::default() }]);
+    }
+}
+
+#[cfg(test)]
+mod address_tests {
+    use super::*;
+
+    fn app() -> App {
+        App::new(TermSize { cols: 80, rows: 24, width_px: 640, height_px: 384 }, "https://example.org/")
+    }
+
+    fn typed(app: &mut App, text: &str) {
+        for c in text.chars() {
+            app.handle(Input::Key { ch: c, key: Key::None, mods: 0 });
+        }
+    }
+
+    fn enter(app: &mut App) -> Vec<Msg> {
+        app.handle(Input::Key { ch: '\0', key: Key::Enter, mods: 0 });
+        app.take_messages()
+    }
+
+    #[test]
+    fn click_on_address_field_then_type() {
+        let mut app = app();
+        let mut screen = Screen::new(std::fs::File::create("/dev/null").unwrap()).unwrap();
+        app.render(&mut screen).unwrap();
+        app.handle(Input::Mouse { kind: MouseKind::Down, button: input::LEFT, col: 30, row: 0, mods: 0 });
+        app.handle(Input::Mouse { kind: MouseKind::Up, button: input::LEFT, col: 30, row: 0, mods: 0 });
+        typed(&mut app, "ladybird.org");
+        assert_eq!(enter(&mut app), [Msg { kind: kind::NAVIGATE, text: Some("ladybird.org".into()), ..Default::default() }]);
+    }
+
+    #[test]
+    fn end_key_keeps_url_for_editing() {
+        let mut app = app();
+        app.handle(Input::Key { ch: '\0', key: Key::F(6), mods: 0 });
+        app.handle(Input::Key { ch: '\0', key: Key::End, mods: 0 });
+        typed(&mut app, "about");
+        assert_eq!(enter(&mut app)[0].text.as_deref(), Some("https://example.org/about"));
+    }
+
+    #[test]
+    fn alt_d_and_paste_replace_selection() {
+        let mut app = app();
+        app.handle(Input::Key { ch: 'd', key: Key::None, mods: ALT });
+        app.handle(Input::Paste("news.ycombinator.com".into()));
+        assert_eq!(enter(&mut app)[0].text.as_deref(), Some("news.ycombinator.com"));
     }
 }

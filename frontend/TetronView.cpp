@@ -198,10 +198,15 @@ void TetronView::send_text()
             continue;
         // Text for screen readers only: visually hidden by clipping it, or an
         // element around it, to a pixel or so.
+        // (A zero-size box is an element without a box of its own, such as
+        // display: contents, not a hidden one.)
+        auto is_tiny = [](Gfx::IntRect const& r) {
+            return r.width() > 0 && r.height() > 0 && (r.width() <= 2 || r.height() <= 2);
+        };
         auto is_hidden = [&] {
             int depth = 0;
             for (auto const* n = node; n && depth < 4; n = m_tree.node(n->parent_id), ++depth) {
-                if (n->bounds.width() <= 2 || n->bounds.height() <= 2)
+                if (is_tiny(n->bounds))
                     return true;
             }
             return false;
@@ -231,6 +236,7 @@ void TetronView::send_text()
         // device pixels. The line height is the height of the line it is on.
         size_t index = 0;
         size_t line = 0;
+        bool previous_was_space = true;
         auto const& breaks = node->line_break_character_offsets;
         for (auto code_point : Utf8View { node->name.bytes_as_string_view() }) {
             if (index >= node->character_offsets.size())
@@ -238,9 +244,15 @@ void TetronView::send_text()
             while (line + 1 < breaks.size() && static_cast<size_t>(breaks[line + 1]) <= index)
                 ++line;
             auto offset = node->character_offsets[index++];
-            // Spaces are sent too: the UI keeps them between words.
-            if (code_point == '\n' || code_point == '\t')
+            // Whitespace: the tree has the source text, so a newline or tab
+            // is a space, and a run of whitespace is one space (as the page
+            // shows it). Spaces are sent: the UI keeps them between words.
+            bool is_space = code_point == ' ' || code_point == '\n' || code_point == '\t' || code_point == '\r';
+            if (is_space && previous_was_space)
                 continue;
+            previous_was_space = is_space;
+            if (is_space)
+                code_point = ' ';
             int line_height = line < node->line_heights.size() ? node->line_heights[line] : node->bounds.height();
 
             Gfx::IntPoint position { node->bounds.x() + offset.x(), node->bounds.y() + offset.y() + line_height / 2 };
@@ -415,6 +427,8 @@ static KeyCode key_code(i32 key, u32 code_point)
     case TETRON_KEY_PAGE_DOWN:
         return KeyCode::Key_PageDown;
     default:
+        if (key >= TETRON_KEY_F1 && key < TETRON_KEY_F1 + 12)
+            return static_cast<KeyCode>(to_underlying(KeyCode::Key_F1) + (key - TETRON_KEY_F1));
         return Web::UIEvents::code_point_to_key_code(code_point);
     }
 }
