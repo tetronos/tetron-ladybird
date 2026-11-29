@@ -16,15 +16,21 @@
 
 namespace Tetron {
 
+class Browser;
+
 class TetronView final : public WebView::HeadlessWebView {
 public:
-    static NonnullOwnPtr<TetronView> create(Core::AnonymousBuffer theme, tetron_ui* ui);
+    static NonnullOwnPtr<TetronView> create(Core::AnonymousBuffer theme, Browser&, u32 id, Optional<WebView::CanonicalTraversable&> traversable = {});
 
     // Act on one message from the UI.
     void handle_message(tetron_msg const&);
 
+    // The active tab is visible to the page and sends pixels and text.
+    void set_active(bool);
+    u32 id() const { return m_id; }
+
 private:
-    TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewport_size, tetron_ui* ui);
+    TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewport_size, Browser&, u32 id);
 
     // ^ViewImplementation: the Compositor presented a new frame.
     virtual void did_accept_presented_backing_store(i32 bitmap_id, Gfx::IntRect damage_rect) override;
@@ -44,7 +50,10 @@ private:
     void schedule_text_request();
     void send_text();
 
+    Browser& m_browser;
     tetron_ui* m_ui { nullptr };
+    u32 m_id { 0 };
+    bool m_active { false };
     bool m_frame_scheduled { false };
     // Frame snapshots from the Compositor, when frames are GPU memory: one in
     // flight at a time, and another after it if newer frames came meanwhile.

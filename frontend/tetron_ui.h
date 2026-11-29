@@ -45,6 +45,9 @@ enum tetron_msg_kind {
     TETRON_MSG_PASTE = 11,     /* text, tab */
     TETRON_MSG_RESIZE = 12,    /* the viewport changed: read it with tetron_ui_viewport() */
     TETRON_MSG_ZOOM = 13,      /* a = zoom in percent, tab */
+    TETRON_MSG_NEW_TAB = 14,   /* text = URL or search words, or NULL for a blank tab; a = 1 to open in the background */
+    TETRON_MSG_CLOSE_TAB = 15, /* tab */
+    TETRON_MSG_ACTIVATE_TAB = 16, /* tab */
 };
 
 /* Non-character keys. A typed character has key TETRON_KEY_NONE and its code point in a. */
@@ -141,6 +144,14 @@ enum tetron_text_flag {
 
 /* All visible text of a tab, replacing what was sent before. Copied. */
 void tetron_ui_page_text(tetron_ui*, uint32_t tab, tetron_text_char const* chars, uint32_t count);
+
+/* Tabs: the engine numbers them (never 0) and reports every tab it opens,
+ * whether the UI asked for it or a page did (target=_blank, window.open), and
+ * every tab it closes. Page messages with tab 0 go to the active tab. */
+void tetron_ui_tab_opened(tetron_ui*, uint32_t tab, bool active);
+void tetron_ui_tab_closed(tetron_ui*, uint32_t tab);
+/* The active tab changed (after a close, or on request). */
+void tetron_ui_tab_activated(tetron_ui*, uint32_t tab);
 
 /* A short message for the status line (errors, downloads, dialogs for now). */
 void tetron_ui_notice(tetron_ui*, char const* text);

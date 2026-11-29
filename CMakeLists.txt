@@ -37,6 +37,7 @@ add_dependencies(tetron_ui tetron_ui_build)
 
 add_executable(tetron-ladybird
     frontend/main.cpp
+    frontend/Browser.cpp
     frontend/TetronView.cpp
 )
 # Headers straight from Ladybird's source and build trees, as its own targets

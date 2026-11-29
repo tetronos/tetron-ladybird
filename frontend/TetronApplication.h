@@ -10,6 +10,8 @@
 #include <LibCore/Promise.h>
 #include <LibWebView/Application.h>
 
+#include "Browser.h"
+#include "TetronView.h"
 #include "tetron_ui.h"
 
 namespace Tetron {
@@ -24,6 +26,23 @@ public:
     }
 
     void set_ui(tetron_ui* ui) { m_ui = ui; }
+    void set_browser(Browser* browser) { m_browser = browser; }
+
+    // A blank tab for Ladybird to load a navigation into (a link opened with
+    // a middle click or Ctrl+click goes this way).
+    virtual Optional<WebView::ViewImplementation&> open_blank_new_tab(Web::HTML::ActivateTab activate, WebView::ViewImplementation const* = nullptr) const override
+    {
+        if (!m_browser)
+            return {};
+        return m_browser->create_tab({}, activate == Web::HTML::ActivateTab::Yes);
+    }
+
+    // Links opened in a new tab by URL: our tabs.
+    virtual void open_url_in_new_tab(URL::URL const& url, Web::HTML::ActivateTab activate, WebView::ViewImplementation const* = nullptr) const override
+    {
+        if (m_browser)
+            m_browser->create_tab(url, activate == Web::HTML::ActivateTab::Yes);
+    }
 
     // One browser per terminal: a second tetron-ladybird must not hand its
     // URL to a browser running in another terminal.
@@ -64,6 +83,7 @@ private:
     }
 
     tetron_ui* m_ui { nullptr };
+    Browser* m_browser { nullptr };
 };
 
 }

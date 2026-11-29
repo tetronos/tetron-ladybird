@@ -15,6 +15,7 @@
 #include <LibWebView/PageBackingStores.h>
 #include <LibWebView/URL.h>
 
+#include "Browser.h"
 #include "TetronView.h"
 
 #include <time.h>
@@ -44,13 +45,14 @@ static Web::DevicePixelSize ui_viewport(tetron_ui* ui, double& ratio)
     return { max(width, 1u), max(height, 1u) };
 }
 
-NonnullOwnPtr<TetronView> TetronView::create(Core::AnonymousBuffer theme, tetron_ui* ui)
+NonnullOwnPtr<TetronView> TetronView::create(Core::AnonymousBuffer theme, Browser& browser, u32 id, Optional<WebView::CanonicalTraversable&> traversable)
 {
     double ratio = 1.0;
-    auto size = ui_viewport(ui, ratio);
-    auto view = adopt_own(*new TetronView(move(theme), size, ui));
+    auto size = ui_viewport(browser.ui(), ratio);
+    auto view = adopt_own(*new TetronView(move(theme), size, browser, id));
     view->m_device_pixel_ratio = ratio;
-    view->initialize_tab(Web::HTML::VisibilityState::Visible);
+    // Hidden until the browser makes it the active tab.
+    view->initialize_tab(Web::HTML::VisibilityState::Hidden, traversable);
     // Frames must be in CPU memory: the UI samples their pixels.
     view->set_presents_from_cpu_memory(true);
     // 30 frames per second is plenty for a terminal and halves the work.
@@ -58,10 +60,19 @@ NonnullOwnPtr<TetronView> TetronView::create(Core::AnonymousBuffer theme, tetron
     return view;
 }
 
-TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewport_size, tetron_ui* ui)
+TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewport_size, Browser& browser, u32 id)
     : HeadlessWebView(move(theme), viewport_size)
-    , m_ui(ui)
+    , m_browser(browser)
+    , m_ui(browser.ui())
+    , m_id(id)
 {
+    // A page opening a new window or a link with target=_blank: a new tab.
+    on_new_web_view = [this](Web::HTML::ActivateTab activate, auto, WebView::CanonicalTraversable& traversable) {
+        auto& tab = m_browser.create_tab({}, activate == Web::HTML::ActivateTab::Yes, traversable);
+        return tab.handle();
+    };
+    // window.close()
+    on_close = [this] { m_browser.close_tab(m_id); };
     on_title_change = [this](Utf16String const& title) {
         m_title = title.to_utf8().to_byte_string();
         send_page_state();
@@ -111,9 +122,13 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
         deliver_frame();
     });
     on_link_hover = [this](URL::URL const& url) {
-        tetron_ui_hovered_link(m_ui, 0, url.serialize().to_byte_string().characters());
+        if (m_active)
+            tetron_ui_hovered_link(m_ui, m_id, url.serialize().to_byte_string().characters());
     };
-    on_link_unhover = [this] { tetron_ui_hovered_link(m_ui, 0, nullptr); };
+    on_link_unhover = [this] {
+        if (m_active)
+            tetron_ui_hovered_link(m_ui, m_id, nullptr);
+    };
     on_request_alert = [this](Utf16String const& message) {
         // Dialogs get proper UI later; for now show the text and dismiss.
         auto text = ByteString::formatted("alert: {}", message.to_utf8());
@@ -127,7 +142,7 @@ void TetronView::send_page_state()
     auto url = this->url().serialize().to_byte_string();
     bool back = !session_history_traversal_items(-1).is_empty();
     bool forward = !session_history_traversal_items(1).is_empty();
-    tetron_ui_page_state(m_ui, 0, url.characters(), m_title.characters(), m_loading, back, forward);
+    tetron_ui_page_state(m_ui, m_id, url.characters(), m_title.characters(), m_loading, back, forward);
 }
 
 // The cell font stylesheet: every element in a monospace font whose advance is
@@ -152,6 +167,19 @@ void TetronView::apply_cell_fonts()
         "document.adoptedStyleSheets=[...document.adoptedStyleSheets,s];}})()",
         font_size, cell_height));
     run_javascript(script);
+}
+
+void TetronView::set_active(bool active)
+{
+    m_active = active;
+    set_system_visibility_state(active ? Web::HTML::VisibilityState::Visible : Web::HTML::VisibilityState::Hidden);
+    if (!active)
+        return;
+    // Show this tab now: its state, its current frame and text.
+    send_page_state();
+    m_last_frame_hash = 0;
+    send_frame();
+    schedule_text_request();
 }
 
 void TetronView::schedule_text_request()
@@ -353,7 +381,8 @@ void TetronView::send_text()
         }
     }
 
-    tetron_ui_page_text(m_ui, 0, chars.data(), chars.size());
+    if (m_active)
+        tetron_ui_page_text(m_ui, m_id, chars.data(), chars.size());
 }
 
 void TetronView::did_accept_presented_backing_store(i32, Gfx::IntRect)
@@ -453,7 +482,8 @@ void TetronView::deliver_frame()
     if (!m_waiting_frame.has_value())
         return;
     auto frame = m_waiting_frame.release_value();
-    tetron_ui_frame(m_ui, 0, frame.bgra.data(), frame.width, frame.height, frame.width * 4);
+    if (m_active)
+        tetron_ui_frame(m_ui, m_id, frame.bgra.data(), frame.width, frame.height, frame.width * 4);
 }
 
 void TetronView::apply_viewport()

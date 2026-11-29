@@ -25,6 +25,7 @@
 #include <stdlib.h>
 #include <unistd.h>
 
+#include "Browser.h"
 #include "TetronApplication.h"
 #include "TetronView.h"
 
@@ -91,7 +92,8 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
 
     auto theme_path = LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv);
     auto theme = TRY(Gfx::load_system_theme(theme_path.string()));
-    auto view = Tetron::TetronView::create(move(theme), ui);
+    Tetron::Browser browser(move(theme), ui);
+    app->set_browser(&browser);
 
     // UI messages: drain the pipe, then every queued message.
     auto notifier = Core::Notifier::construct(wake[0], Core::Notifier::Type::Read);
@@ -104,12 +106,13 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
                 Core::EventLoop::current().quit(0);
                 return;
             }
-            view->handle_message(msg);
+            browser.handle_message(msg);
         }
     };
 
-    if (auto url = WebView::sanitize_url(StringView { tetron_ui_start_url(ui), strlen(tetron_ui_start_url(ui)) }); url.has_value())
-        view->load_from_browser_ui(*url);
+    // The first tab: the URL from the command line, or a blank one.
+    auto start = StringView { tetron_ui_start_url(ui), strlen(tetron_ui_start_url(ui)) };
+    browser.create_tab(WebView::sanitize_url(start), true);
 
     auto status = app->execute();
     tetron_ui_stop(ui);

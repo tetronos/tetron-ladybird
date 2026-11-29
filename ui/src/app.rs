@@ -1,10 +1,11 @@
 //! Browser UI state and behaviour: what the top bar and status line show, what
 //! a click or key does, and the messages that go to the engine.
 //!
-//! Layout (rows): 0 top bar (navigation buttons, then the address field with
-//! the URL: click it, or Ctrl+L, Alt+D or F6, to type a URL or search),
-//! 1..rows-1 the page, rows-1 the status line (page title, link under the
-//! mouse, notices). Mouse first: every action has a button; keys are a second
+//! Layout (rows): 0 tab strip (click a tab to show it, its × or a middle
+//! click to close it, + for a new tab), 1 navigation buttons and the address
+//! field (click it, or Ctrl+L, Alt+D or F6, to type a URL or search), 2..rows-1
+//! the page, rows-1 the status line (page title, link under the mouse,
+//! notices). Mouse first: every action has a button; keys are a second
 //! path.
 
 use std::time::{Duration, Instant};
@@ -40,7 +41,15 @@ pub mod kind {
     pub const WHEEL: u32 = 10;
     pub const PASTE: u32 = 11;
     pub const RESIZE: u32 = 12;
+    pub const NEW_TAB: u32 = 14;
+    pub const CLOSE_TAB: u32 = 15;
+    pub const ACTIVATE_TAB: u32 = 16;
 }
+
+/// First row of the page: below the tab strip and the navigation row.
+const PAGE_TOP: u32 = 2;
+/// Widest a tab gets in the strip, in cells.
+const TAB_WIDTH: u32 = 24;
 
 /// Terminal rows the page scrolls per wheel notch.
 const WHEEL_ROWS: f64 = 3.0;
@@ -56,6 +65,9 @@ const FIELD_BG: Color = Color::new(255, 255, 255);
 const FIELD_FG: Color = Color::new(20, 20, 20);
 const SELECTION_BG: Color = Color::new(51, 103, 214);
 const SELECTION_FG: Color = Color::new(255, 255, 255);
+const TABS_BG: Color = Color::new(210, 210, 210);
+const TAB_BG: Color = Color::new(225, 225, 225);
+const TAB_ACTIVE_BG: Color = BAR_BG;
 
 /// What a top bar button does.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -64,6 +76,9 @@ enum Button {
     Forward,
     ReloadOrStop,
     EditUrl,
+    Tab(u32),
+    CloseTab(u32),
+    NewTab,
 }
 
 #[derive(Default)]
@@ -104,13 +119,20 @@ impl Editor {
 pub struct App {
     size: TermSize,
     zoom: f64,
-    page: Page,
+    /// Tabs in strip order, by engine tab id, and the active one (0 before
+    /// the engine opened any).
+    tabs: Vec<(u32, Page)>,
+    active: u32,
+    /// Shown before the first tab exists.
+    no_page: Page,
+    /// Focus the address field when the next tab opens (Ctrl+T, +).
+    edit_on_open: bool,
     frame: Option<Frame>,
     text: Vec<TextChar>,
     editor: Option<Editor>,
     notice: Option<(String, Instant)>,
-    /// Top bar hit areas, from the last render: columns start..end.
-    buttons: Vec<(u32, u32, Button)>,
+    /// Hit areas from the last render: row, columns start..end.
+    buttons: Vec<(u32, u32, u32, Button)>,
     outbox: Vec<Msg>,
     pub quit: bool,
 }
@@ -120,7 +142,10 @@ impl App {
         let mut app = App {
             size,
             zoom: 1.0,
-            page: Page { url: start_url.to_owned(), ..Default::default() },
+            tabs: Vec::new(),
+            active: 0,
+            no_page: Page { url: start_url.to_owned(), ..Default::default() },
+            edit_on_open: false,
             frame: None,
             text: Vec::new(),
             editor: None,
@@ -136,9 +161,69 @@ impl App {
         app
     }
 
-    /// Rows of the page area: all but the top bar and the status line.
+    /// Rows of the page area: all but the tab strip, the navigation row and
+    /// the status line.
     pub fn page_rows(&self) -> u32 {
-        self.size.rows.saturating_sub(2).max(1)
+        self.size.rows.saturating_sub(PAGE_TOP + 1).max(1)
+    }
+
+    /// The active tab's page.
+    fn page(&self) -> &Page {
+        self.tabs.iter().find(|(id, _)| *id == self.active).map_or(&self.no_page, |(_, page)| page)
+    }
+
+    fn page_of(&mut self, tab: u32) -> Option<&mut Page> {
+        self.tabs.iter_mut().find(|(id, _)| *id == tab).map(|(_, page)| page)
+    }
+
+    /// The engine opened a tab (asked for by the UI or by a page).
+    pub fn tab_opened(&mut self, tab: u32, active: bool) {
+        // A new tab goes right of the active one, as in desktop browsers.
+        let at = self.tabs.iter().position(|(id, _)| *id == self.active).map_or(self.tabs.len(), |i| i + 1);
+        self.tabs.insert(at, (tab, Page { url: "about:blank".into(), ..Default::default() }));
+        if active || self.active == 0 {
+            self.tab_activated(tab);
+        }
+        if std::mem::take(&mut self.edit_on_open) {
+            self.edit_url();
+        }
+    }
+
+    /// The engine made `tab` the active tab.
+    pub fn tab_activated(&mut self, tab: u32) {
+        if self.active == tab {
+            return;
+        }
+        let first = self.active == 0;
+        self.active = tab;
+        // The new tab's frame and text come next; do not show the old ones.
+        self.frame = None;
+        self.text.clear();
+        // (The first tab keeps the address field open when started blank.)
+        if !first {
+            self.editor = None;
+        }
+    }
+
+    pub fn tab_closed(&mut self, tab: u32) {
+        self.tabs.retain(|(id, _)| *id != tab);
+    }
+
+    fn new_tab(&mut self) {
+        self.edit_on_open = true;
+        self.send(Msg { kind: kind::NEW_TAB, ..Default::default() });
+    }
+
+    fn close_tab(&mut self, tab: u32) {
+        self.send(Msg { kind: kind::CLOSE_TAB, tab, ..Default::default() });
+    }
+
+    /// Show the tab `offset` places right (or left) of the active one, wrapping.
+    fn cycle_tab(&mut self, offset: i32) {
+        let Some(i) = self.tabs.iter().position(|(id, _)| *id == self.active) else { return };
+        let n = self.tabs.len() as i32;
+        let tab = self.tabs[((i as i32 + offset).rem_euclid(n)) as usize].0;
+        self.send(Msg { kind: kind::ACTIVATE_TAB, tab, ..Default::default() });
     }
 
     /// Page size in device pixels and the device pixel ratio for the engine.
@@ -166,24 +251,33 @@ impl App {
         self.send(Msg { kind: kind::RESIZE, ..Default::default() });
     }
 
-    pub fn set_frame(&mut self, frame: Frame) {
-        self.frame = Some(frame)
+    pub fn set_frame(&mut self, tab: u32, frame: Frame) {
+        if tab == self.active {
+            self.frame = Some(frame)
+        }
     }
 
-    pub fn set_text(&mut self, text: Vec<TextChar>) {
-        self.text = text
+    pub fn set_text(&mut self, tab: u32, text: Vec<TextChar>) {
+        if tab == self.active {
+            self.text = text
+        }
     }
 
-    pub fn set_page_state(&mut self, url: String, title: String, loading: bool, back: bool, forward: bool) {
-        self.page.url = url;
-        self.page.title = title;
-        self.page.loading = loading;
-        self.page.can_go_back = back;
-        self.page.can_go_forward = forward;
+    pub fn set_page_state(&mut self, tab: u32, url: String, title: String, loading: bool, back: bool, forward: bool) {
+        if let Some(page) = self.page_of(tab) {
+            page.url = url;
+            page.title = title;
+            page.loading = loading;
+            page.can_go_back = back;
+            page.can_go_forward = forward;
+        }
     }
 
     pub fn set_hovered_link(&mut self, url: Option<String>) {
-        self.page.hovered_link = url
+        let active = self.active;
+        if let Some(page) = self.page_of(active) {
+            page.hovered_link = url
+        }
     }
 
     pub fn set_notice(&mut self, text: String) {
@@ -192,12 +286,12 @@ impl App {
 
     /// Page device pixel position of the middle of a terminal cell.
     fn page_px(&self, col: u32, row: u32) -> (i32, i32) {
-        let row = row.saturating_sub(1);
+        let row = row.saturating_sub(PAGE_TOP);
         ((col * CELL_W + CELL_W / 2) as i32, (row * CELL_H + CELL_H / 2) as i32)
     }
 
     fn in_page(&self, row: u32) -> bool {
-        row >= 1 && row < 1 + self.page_rows()
+        row >= PAGE_TOP && row < PAGE_TOP + self.page_rows()
     }
 
     pub fn handle(&mut self, event: Input) {
@@ -224,30 +318,38 @@ impl App {
 
     fn press(&mut self, button: Button) {
         match button {
-            Button::Back if self.page.can_go_back => self.send(Msg { kind: kind::HISTORY, a: -1, ..Default::default() }),
-            Button::Forward if self.page.can_go_forward => self.send(Msg { kind: kind::HISTORY, a: 1, ..Default::default() }),
+            Button::Back if self.page().can_go_back => self.send(Msg { kind: kind::HISTORY, a: -1, ..Default::default() }),
+            Button::Forward if self.page().can_go_forward => self.send(Msg { kind: kind::HISTORY, a: 1, ..Default::default() }),
             Button::ReloadOrStop => {
-                let kind = if self.page.loading { kind::STOP } else { kind::RELOAD };
+                let kind = if self.page().loading { kind::STOP } else { kind::RELOAD };
                 self.send(Msg { kind, ..Default::default() })
             }
             Button::EditUrl => self.edit_url(),
+            Button::Tab(tab) => self.send(Msg { kind: kind::ACTIVATE_TAB, tab, ..Default::default() }),
+            Button::CloseTab(tab) => self.close_tab(tab),
+            Button::NewTab => self.new_tab(),
             _ => (),
         }
     }
 
     /// Focus the address field with the URL selected.
     fn edit_url(&mut self) {
-        let text: Vec<char> = if self.page.url == "about:blank" { Vec::new() } else { self.page.url.chars().collect() };
+        let url = &self.page().url;
+        let text: Vec<char> = if url == "about:blank" { Vec::new() } else { url.chars().collect() };
         let cursor = text.len();
         self.editor = Some(Editor { text, cursor, selected: true });
     }
 
     fn mouse(&mut self, mouse: MouseKind, button: u32, col: u32, row: u32, mods: u32) {
-        // Top bar: buttons act on release of the left button.
-        if row == 0 {
-            if mouse == MouseKind::Up && button == input::LEFT {
-                if let Some(&(_, _, b)) = self.buttons.iter().find(|(start, end, _)| col >= *start && col < *end) {
-                    self.press(b);
+        // Tab strip and navigation row: buttons act on release of the left
+        // button; a middle click on a tab closes it.
+        if row < PAGE_TOP {
+            if mouse == MouseKind::Up {
+                let hit = self.buttons.iter().find(|(r, start, end, _)| *r == row && col >= *start && col < *end).map(|b| b.3);
+                match (hit, button) {
+                    (Some(b), input::LEFT) => self.press(b),
+                    (Some(Button::Tab(tab)), input::MIDDLE) => self.close_tab(tab),
+                    _ => (),
                 }
             }
             return;
@@ -259,6 +361,17 @@ impl App {
         // Page: a click there ends URL editing, as in a desktop browser.
         if mouse == MouseKind::Down {
             self.editor = None;
+        }
+        // A middle click on a link opens it in a background tab. The link is
+        // the one under the mouse, which Ladybird reports on hover (its own
+        // middle click auto-scrolls).
+        if button == input::MIDDLE {
+            if mouse == MouseKind::Up {
+                if let Some(link) = self.page().hovered_link.clone() {
+                    self.send(Msg { kind: kind::NEW_TAB, a: 1, text: Some(link), ..Default::default() });
+                }
+            }
+            return;
         }
         let (x, y) = self.page_px(col, row);
         let kind = match mouse {
@@ -314,6 +427,15 @@ impl App {
             (Key::None, 'q', CTRL) => self.quit(),
             (Key::None, 'l', CTRL) | (Key::None, 'd', ALT) | (Key::F(6), _, 0) => self.edit_url(),
             (Key::None, 'r', CTRL) => self.send(Msg { kind: kind::RELOAD, ..Default::default() }),
+            (Key::None, 't', CTRL) => self.new_tab(),
+            (Key::None, 'w', CTRL) => self.close_tab(self.active),
+            (Key::PageDown, _, CTRL) | (Key::Tab, _, CTRL) => self.cycle_tab(1),
+            (Key::PageUp, _, CTRL) => self.cycle_tab(-1),
+            (Key::None, c @ '1'..='9', ALT) => {
+                if let Some(&(tab, _)) = self.tabs.get(c as usize - '1' as usize) {
+                    self.send(Msg { kind: kind::ACTIVATE_TAB, tab, ..Default::default() });
+                }
+            }
             (Key::Left, _, ALT) => self.press(Button::Back),
             (Key::Right, _, ALT) => self.press(Button::Forward),
             _ => self.send(Msg { kind: kind::KEY, a: ch as i32, b: key.abi() as i32, modifiers: mods, ..Default::default() }),
@@ -334,23 +456,54 @@ impl App {
         let mut cells = screen.blank(Color::new(255, 255, 255));
 
         if let Some(frame) = &self.frame {
-            screen.draw_frame(&mut cells, frame, 1, self.page_rows());
+            screen.draw_frame(&mut cells, frame, PAGE_TOP, self.page_rows());
         }
-        screen.draw_page_text(&mut cells, &self.text, 1, self.page_rows());
-
-        // Top bar: buttons, then the title (or URL while there is none).
-        screen.fill(&mut cells, 0, 0, cols, BAR_BG);
+        screen.draw_page_text(&mut cells, &self.text, PAGE_TOP, self.page_rows());
         self.buttons.clear();
+
+        // Tab strip: each tab its title and a ×, then +.
+        screen.fill(&mut cells, 0, 0, cols, TABS_BG);
+        let room = cols.saturating_sub(4);
+        let tab_width = if self.tabs.is_empty() { 0 } else { (room / self.tabs.len() as u32).clamp(6, TAB_WIDTH) };
+        let mut x = 0;
+        for (id, page) in &self.tabs {
+            if x + tab_width > room {
+                break;
+            }
+            let bg = if *id == self.active { TAB_ACTIVE_BG } else { TAB_BG };
+            screen.fill(&mut cells, x, 0, tab_width, bg);
+            let title = if !page.title.is_empty() {
+                page.title.as_str()
+            } else if page.url == "about:blank" {
+                "New tab"
+            } else {
+                page.url.as_str()
+            };
+            let title = if page.loading { format!("… {title}") } else { title.to_owned() };
+            screen.draw_text(&mut cells, x + 1, 0, &title, BAR_FG, bg, tab_width.saturating_sub(4));
+            screen.draw_text(&mut cells, x + tab_width - 2, 0, "×", BUTTON_OFF, bg, 1);
+            self.buttons.push((0, x, x + tab_width - 2, Button::Tab(*id)));
+            self.buttons.push((0, x + tab_width - 2, x + tab_width, Button::CloseTab(*id)));
+            x += tab_width + 1;
+        }
+        screen.draw_text(&mut cells, x + 1, 0, "+", BAR_FG, TABS_BG, 1);
+        self.buttons.push((0, x, x + 3, Button::NewTab));
+
+        // Navigation row: buttons, then the address field.
+        let nav = PAGE_TOP - 1;
+        screen.fill(&mut cells, 0, nav, cols, BAR_BG);
         let mut x = 1;
-        let reload = if self.page.loading { " ✕ " } else { " ↻ " };
-        for (label, button, enabled) in [
-            (" ← ", Button::Back, self.page.can_go_back),
-            (" → ", Button::Forward, self.page.can_go_forward),
+        let page = self.page();
+        let reload = if page.loading { " ✕ " } else { " ↻ " };
+        let buttons = [
+            (" ← ", Button::Back, page.can_go_back),
+            (" → ", Button::Forward, page.can_go_forward),
             (reload, Button::ReloadOrStop, true),
-        ] {
+        ];
+        for (label, button, enabled) in buttons {
             let fg = if enabled { BAR_FG } else { BUTTON_OFF };
-            let width = screen.draw_text(&mut cells, x, 0, label, fg, BAR_BG, cols.saturating_sub(x));
-            self.buttons.push((x, x + width, button));
+            let width = screen.draw_text(&mut cells, x, nav, label, fg, BAR_BG, cols.saturating_sub(x));
+            self.buttons.push((nav, x, x + width, button));
             x += width;
         }
         // Address field: the rest of the bar, the URL in it; while editing,
@@ -358,8 +511,8 @@ impl App {
         x += 1;
         let field_end = cols.saturating_sub(1);
         let field_width = field_end.saturating_sub(x);
-        screen.fill(&mut cells, x, 0, field_width, FIELD_BG);
-        self.buttons.push((x, field_end.max(x + 1), Button::EditUrl));
+        screen.fill(&mut cells, x, nav, field_width, FIELD_BG);
+        self.buttons.push((nav, x, field_end.max(x + 1), Button::EditUrl));
         let text_x = x + 1;
         let room = field_width.saturating_sub(2);
         let mut cursor = None;
@@ -368,14 +521,15 @@ impl App {
             let start = editor.cursor.saturating_sub(room as usize);
             let shown: String = editor.text[start..].iter().collect();
             let (fg, bg) = if editor.selected && !editor.text.is_empty() { (SELECTION_FG, SELECTION_BG) } else { (FIELD_FG, FIELD_BG) };
-            screen.draw_text(&mut cells, text_x, 0, &shown, fg, bg, room);
-            cursor = Some(Point::new((text_x + (editor.cursor - start) as u32) as i32, 0));
+            screen.draw_text(&mut cells, text_x, nav, &shown, fg, bg, room);
+            cursor = Some(Point::new((text_x + (editor.cursor - start) as u32) as i32, nav as i32));
         } else {
-            let url = if self.page.url == "about:blank" { "" } else { self.page.url.as_str() };
+            let page = self.page();
+            let url = if page.url == "about:blank" { "" } else { page.url.as_str() };
             if url.is_empty() {
-                screen.draw_text(&mut cells, text_x, 0, "Type a URL or search", BUTTON_OFF, FIELD_BG, room);
+                screen.draw_text(&mut cells, text_x, nav, "Type a URL or search", BUTTON_OFF, FIELD_BG, room);
             } else {
-                screen.draw_text(&mut cells, text_x, 0, url, FIELD_FG, FIELD_BG, room);
+                screen.draw_text(&mut cells, text_x, nav, url, FIELD_FG, FIELD_BG, room);
             }
         }
 
@@ -384,10 +538,10 @@ impl App {
         screen.fill(&mut cells, 0, row, cols, STATUS_BG);
         if let Some((text, _)) = self.notice.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(5)) {
             screen.draw_text(&mut cells, 1, row, text, NOTICE_FG, STATUS_BG, cols - 1);
-        } else if let Some(link) = &self.page.hovered_link {
+        } else if let Some(link) = &self.page().hovered_link {
             screen.draw_text(&mut cells, 1, row, link, STATUS_FG, STATUS_BG, cols - 1);
         } else {
-            screen.draw_text(&mut cells, 1, row, &self.page.title, STATUS_FG, STATUS_BG, cols - 1);
+            screen.draw_text(&mut cells, 1, row, &self.page().title, STATUS_FG, STATUS_BG, cols - 1);
         }
 
         screen.present(cells, cursor)
@@ -399,13 +553,16 @@ mod tests {
     use super::*;
 
     fn app() -> App {
-        App::new(TermSize { cols: 80, rows: 24, width_px: 640, height_px: 384 }, "https://example.org/")
+        let mut app = App::new(TermSize { cols: 80, rows: 24, width_px: 640, height_px: 384 }, "https://example.org/");
+        app.tab_opened(1, true);
+        app.set_page_state(1, "https://example.org/".into(), "Example".into(), false, false, false);
+        app
     }
 
     #[test]
     fn viewport_from_terminal() {
         let (w, h, ratio) = app().viewport();
-        assert_eq!((w, h), (160, 88));
+        assert_eq!((w, h), (160, 84));
         assert!((ratio - 0.25).abs() < 1e-9, "8 px cells: a cell is 8 CSS px drawn as 2 device px");
     }
 
@@ -413,7 +570,7 @@ mod tests {
     fn click_in_page_goes_to_engine() {
         let mut app = app();
         app.handle(Input::Mouse { kind: MouseKind::Down, button: input::LEFT, col: 10, row: 3, mods: 0 });
-        assert_eq!(app.take_messages(), [Msg { kind: kind::MOUSE_DOWN, x: 21, y: 10, a: 1, ..Default::default() }]);
+        assert_eq!(app.take_messages(), [Msg { kind: kind::MOUSE_DOWN, x: 21, y: 6, a: 1, ..Default::default() }]);
     }
 
     #[test]
@@ -441,7 +598,10 @@ mod address_tests {
     use super::*;
 
     fn app() -> App {
-        App::new(TermSize { cols: 80, rows: 24, width_px: 640, height_px: 384 }, "https://example.org/")
+        let mut app = App::new(TermSize { cols: 80, rows: 24, width_px: 640, height_px: 384 }, "https://example.org/");
+        app.tab_opened(1, true);
+        app.set_page_state(1, "https://example.org/".into(), "Example".into(), false, false, false);
+        app
     }
 
     fn typed(app: &mut App, text: &str) {
@@ -460,8 +620,8 @@ mod address_tests {
         let mut app = app();
         let mut screen = Screen::new(std::fs::File::create("/dev/null").unwrap()).unwrap();
         app.render(&mut screen).unwrap();
-        app.handle(Input::Mouse { kind: MouseKind::Down, button: input::LEFT, col: 30, row: 0, mods: 0 });
-        app.handle(Input::Mouse { kind: MouseKind::Up, button: input::LEFT, col: 30, row: 0, mods: 0 });
+        app.handle(Input::Mouse { kind: MouseKind::Down, button: input::LEFT, col: 30, row: 1, mods: 0 });
+        app.handle(Input::Mouse { kind: MouseKind::Up, button: input::LEFT, col: 30, row: 1, mods: 0 });
         typed(&mut app, "ladybird.org");
         assert_eq!(enter(&mut app), [Msg { kind: kind::NAVIGATE, text: Some("ladybird.org".into()), ..Default::default() }]);
     }
@@ -481,5 +641,69 @@ mod address_tests {
         app.handle(Input::Key { ch: 'd', key: Key::None, mods: ALT });
         app.handle(Input::Paste("news.ycombinator.com".into()));
         assert_eq!(enter(&mut app)[0].text.as_deref(), Some("news.ycombinator.com"));
+    }
+}
+
+#[cfg(test)]
+mod tab_tests {
+    use super::*;
+
+    fn app() -> (App, Screen) {
+        let mut app = App::new(TermSize { cols: 80, rows: 24, width_px: 640, height_px: 384 }, "https://example.org/");
+        app.tab_opened(1, true);
+        app.tab_opened(2, false);
+        let screen = Screen::new(std::fs::File::create("/dev/null").unwrap()).unwrap();
+        (app, screen)
+    }
+
+    fn click(app: &mut App, col: u32, row: u32, button: u32) {
+        app.handle(Input::Mouse { kind: MouseKind::Down, button, col, row, mods: 0 });
+        app.handle(Input::Mouse { kind: MouseKind::Up, button, col, row, mods: 0 });
+    }
+
+    #[test]
+    fn tab_strip_clicks() {
+        let (mut app, mut screen) = app();
+        app.render(&mut screen).unwrap();
+        // Tabs are 24 cells wide (80 columns, 2 tabs): the second starts at 25.
+        click(&mut app, 30, 0, input::LEFT);
+        assert_eq!(app.take_messages(), [Msg { kind: kind::ACTIVATE_TAB, tab: 2, ..Default::default() }]);
+        click(&mut app, 30, 0, input::MIDDLE);
+        assert_eq!(app.take_messages(), [Msg { kind: kind::CLOSE_TAB, tab: 2, ..Default::default() }]);
+        click(&mut app, 22, 0, input::LEFT);
+        assert_eq!(app.take_messages(), [Msg { kind: kind::CLOSE_TAB, tab: 1, ..Default::default() }]);
+        click(&mut app, 51, 0, input::LEFT);
+        assert_eq!(app.take_messages(), [Msg { kind: kind::NEW_TAB, ..Default::default() }]);
+    }
+
+    #[test]
+    fn new_tab_focuses_address_field() {
+        let (mut app, _) = app();
+        app.handle(Input::Key { ch: 't', key: Key::None, mods: CTRL });
+        assert_eq!(app.take_messages(), [Msg { kind: kind::NEW_TAB, ..Default::default() }]);
+        app.tab_opened(3, true);
+        for c in "hn".chars() {
+            app.handle(Input::Key { ch: c, key: Key::None, mods: 0 });
+        }
+        app.handle(Input::Key { ch: '\0', key: Key::Enter, mods: 0 });
+        assert_eq!(app.take_messages(), [Msg { kind: kind::NAVIGATE, text: Some("hn".into()), ..Default::default() }]);
+    }
+
+    #[test]
+    fn middle_click_on_link_opens_background_tab() {
+        let (mut app, _) = app();
+        app.set_hovered_link(Some("https://ladybird.org/".into()));
+        click(&mut app, 10, 5, input::MIDDLE);
+        assert_eq!(app.take_messages(), [Msg { kind: kind::NEW_TAB, a: 1, text: Some("https://ladybird.org/".into()), ..Default::default() }]);
+    }
+
+    #[test]
+    fn switching_tabs_drops_the_old_frame() {
+        let (mut app, _) = app();
+        app.set_frame(1, Frame { width: 1, height: 1, pixels: vec![0; 4] });
+        app.tab_activated(2);
+        assert!(app.frame.is_none());
+        app.set_frame(1, Frame { width: 1, height: 1, pixels: vec![0; 4] });
+        assert!(app.frame.is_none(), "frames of other tabs are ignored");
     }
 }

@@ -53,9 +53,12 @@ fn rgb(value: u32) -> Color {
 
 enum Event {
     Input(Vec<Input>),
-    Frame(Frame),
-    Text(Vec<TextChar>),
-    PageState { url: String, title: String, loading: bool, back: bool, forward: bool },
+    Frame(u32, Frame),
+    Text(u32, Vec<TextChar>),
+    PageState { tab: u32, url: String, title: String, loading: bool, back: bool, forward: bool },
+    TabOpened(u32, bool),
+    TabActivated(u32),
+    TabClosed(u32),
     Hover(Option<String>),
     Notice(String),
     Stop,
@@ -164,9 +167,12 @@ pub extern "C" fn tetron_ui_start(terminal_fd: c_int, wake_fd: c_int, argc: c_in
             for event in first.into_iter().chain(receiver.try_iter()) {
                 match event {
                     Event::Input(inputs) => inputs.into_iter().for_each(|input| app.handle(input)),
-                    Event::Frame(frame) => app.set_frame(frame),
-                    Event::Text(text) => app.set_text(text),
-                    Event::PageState { url, title, loading, back, forward } => app.set_page_state(url, title, loading, back, forward),
+                    Event::Frame(tab, frame) => app.set_frame(tab, frame),
+                    Event::Text(tab, text) => app.set_text(tab, text),
+                    Event::PageState { tab, url, title, loading, back, forward } => app.set_page_state(tab, url, title, loading, back, forward),
+                    Event::TabOpened(tab, active) => app.tab_opened(tab, active),
+                    Event::TabActivated(tab) => app.tab_activated(tab),
+                    Event::TabClosed(tab) => app.tab_closed(tab),
                     Event::Hover(url) => app.set_hovered_link(url),
                     Event::Notice(text) => app.set_notice(text),
                     Event::Stop => stop = true,
@@ -270,7 +276,7 @@ pub extern "C" fn tetron_ui_start_url(ptr: *mut TetronUi) -> *const c_char {
 }
 
 #[no_mangle]
-pub extern "C" fn tetron_ui_frame(ptr: *mut TetronUi, _tab: u32, bgra: *const u8, width: u32, height: u32, stride: u32) {
+pub extern "C" fn tetron_ui_frame(ptr: *mut TetronUi, tab: u32, bgra: *const u8, width: u32, height: u32, stride: u32) {
     let Some(ui) = ui(ptr) else { return };
     if bgra.is_null() || width == 0 || height == 0 || stride < width * 4 {
         return;
@@ -290,15 +296,15 @@ pub extern "C" fn tetron_ui_frame(ptr: *mut TetronUi, _tab: u32, bgra: *const u8
         }
         let _ = std::fs::write(path, ppm);
     }
-    send(ui, Event::Frame(Frame { width, height, pixels }));
+    send(ui, Event::Frame(tab, Frame { width, height, pixels }));
 }
 
 #[no_mangle]
-pub extern "C" fn tetron_ui_page_state(ptr: *mut TetronUi, _tab: u32, url: *const c_char, title: *const c_char, loading: bool, back: bool, forward: bool) {
+pub extern "C" fn tetron_ui_page_state(ptr: *mut TetronUi, tab: u32, url: *const c_char, title: *const c_char, loading: bool, back: bool, forward: bool) {
     let Some(ui) = ui(ptr) else { return };
     send(
         ui,
-        Event::PageState { url: str_arg(url).unwrap_or_default(), title: str_arg(title).unwrap_or_default(), loading, back, forward },
+        Event::PageState { tab, url: str_arg(url).unwrap_or_default(), title: str_arg(title).unwrap_or_default(), loading, back, forward },
     );
 }
 
@@ -315,7 +321,7 @@ pub extern "C" fn tetron_ui_notice(ptr: *mut TetronUi, text: *const c_char) {
 }
 
 #[no_mangle]
-pub extern "C" fn tetron_ui_page_text(ptr: *mut TetronUi, _tab: u32, chars: *const CTextChar, count: u32) {
+pub extern "C" fn tetron_ui_page_text(ptr: *mut TetronUi, tab: u32, chars: *const CTextChar, count: u32) {
     let Some(ui) = ui(ptr) else { return };
     let chars = if chars.is_null() || count == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(chars, count as usize) } };
     let text: Vec<TextChar> = chars
@@ -337,5 +343,23 @@ pub extern "C" fn tetron_ui_page_text(ptr: *mut TetronUi, _tab: u32, chars: *con
         let dump: String = text.iter().map(|c: &TextChar| format!("{} {} {} {} {:?}\n", c.x, c.y, c.height, c.run, c.text)).collect();
         let _ = std::fs::write(path, dump);
     }
-    send(ui, Event::Text(text));
+    send(ui, Event::Text(tab, text));
+}
+
+#[no_mangle]
+pub extern "C" fn tetron_ui_tab_opened(ptr: *mut TetronUi, tab: u32, active: bool) {
+    let Some(ui) = ui(ptr) else { return };
+    send(ui, Event::TabOpened(tab, active));
+}
+
+#[no_mangle]
+pub extern "C" fn tetron_ui_tab_activated(ptr: *mut TetronUi, tab: u32) {
+    let Some(ui) = ui(ptr) else { return };
+    send(ui, Event::TabActivated(tab));
+}
+
+#[no_mangle]
+pub extern "C" fn tetron_ui_tab_closed(ptr: *mut TetronUi, tab: u32) {
+    let Some(ui) = ui(ptr) else { return };
+    send(ui, Event::TabClosed(tab));
 }
