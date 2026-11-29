@@ -8,6 +8,8 @@
  */
 #pragma once
 
+#include <LibCore/Timer.h>
+#include <LibWebView/AccessibilityTreeManager.h>
 #include <LibWebView/HeadlessWebView.h>
 
 #include "tetron_ui.h"
@@ -31,10 +33,19 @@ private:
     void send_page_state();
     void apply_viewport();
 
+    // Page text comes from the accessibility tree: every text leaf with the
+    // position and color of each character. Asked for after a load and after
+    // input that may scroll (debounced), and kept current with deltas.
+    void schedule_text_request();
+    void send_text();
+
     tetron_ui* m_ui { nullptr };
     bool m_frame_scheduled { false };
     bool m_loading { false };
     ByteString m_title;
+    WebView::AccessibilityTreeManager m_tree;
+    bool m_whole_tree_pending { false };
+    RefPtr<Core::Timer> m_text_request_timer;
 };
 
 }

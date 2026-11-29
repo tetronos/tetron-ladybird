@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::gfx::{Color, Point};
 use crate::input::{self, Input, Key, MouseKind, ALT, CTRL};
-use crate::screen::{Frame, Screen, CELL_H, CELL_W};
+use crate::screen::{Frame, Screen, TextChar, CELL_H, CELL_W};
 use crate::term::TermSize;
 
 /// A message for the engine; mirrors `tetron_msg` in tetron_ui.h.
@@ -82,6 +82,7 @@ pub struct App {
     zoom: f64,
     page: Page,
     frame: Option<Frame>,
+    text: Vec<TextChar>,
     editor: Option<Editor>,
     notice: Option<(String, Instant)>,
     /// Top bar hit areas, from the last render: columns start..end.
@@ -97,6 +98,7 @@ impl App {
             zoom: 1.0,
             page: Page { url: start_url.to_owned(), ..Default::default() },
             frame: None,
+            text: Vec::new(),
             editor: None,
             notice: None,
             buttons: Vec::new(),
@@ -142,6 +144,10 @@ impl App {
 
     pub fn set_frame(&mut self, frame: Frame) {
         self.frame = Some(frame)
+    }
+
+    pub fn set_text(&mut self, text: Vec<TextChar>) {
+        self.text = text
     }
 
     pub fn set_page_state(&mut self, url: String, title: String, loading: bool, back: bool, forward: bool) {
@@ -305,6 +311,7 @@ impl App {
         if let Some(frame) = &self.frame {
             screen.draw_frame(&mut cells, frame, 1, self.page_rows());
         }
+        screen.draw_page_text(&mut cells, &self.text, 1, self.page_rows());
 
         // Top bar: buttons, then the title (or URL while there is none).
         screen.fill(&mut cells, 0, 0, cols, BAR_BG);

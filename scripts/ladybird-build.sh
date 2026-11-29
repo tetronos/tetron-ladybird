@@ -20,8 +20,7 @@ exec "$root/scripts/docker-shell.sh" sh -euc "
     mkdir -p \$bdir
     touch \$bdir/CMakeCache.txt
     for opt in LADYBIRD_BUILD_QT ENABLE_INSTALL_HEADERS; do
-        sed -i \"/^\$opt:/d\" \$bdir/CMakeCache.txt
-        echo \"\$opt:BOOL=ON\" >> \$bdir/CMakeCache.txt
+        grep -q \"^\$opt:BOOL=ON\$\" \$bdir/CMakeCache.txt || printf '%s:BOOL=ON\\n' \$opt >> \$bdir/CMakeCache.txt
     done
     # ladybird.py bootstraps vcpkg, builds third-party dependencies and configures
     # the preset build directory (Build/release), then builds everything.

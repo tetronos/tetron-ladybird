@@ -113,6 +113,28 @@ void tetron_ui_page_state(tetron_ui*, uint32_t tab, char const* url, char const*
 /* The link under the mouse, or NULL when none. */
 void tetron_ui_hovered_link(tetron_ui*, uint32_t tab, char const* url);
 
+/* One character of page text: where it is drawn, as the engine laid it out. */
+typedef struct {
+    int32_t x, y;     /* top-left of the glyph, page device pixels */
+    int32_t height;   /* line height, page device pixels */
+    char text[16];    /* one grapheme, UTF-8, NUL terminated */
+    uint32_t fg;      /* 0xRRGGBB */
+    uint32_t bg;      /* 0xRRGGBB, or TETRON_NO_BG: whatever the page pixels show */
+    uint32_t flags;   /* tetron_text_flag bits */
+} tetron_text_char;
+
+#define TETRON_NO_BG 0xFF000000u
+
+enum tetron_text_flag {
+    TETRON_TEXT_BOLD = 1,
+    TETRON_TEXT_ITALIC = 2,
+    TETRON_TEXT_UNDERLINE = 4,
+    TETRON_TEXT_LINK = 8,
+};
+
+/* All visible text of a tab, replacing what was sent before. Copied. */
+void tetron_ui_page_text(tetron_ui*, uint32_t tab, tetron_text_char const* chars, uint32_t count);
+
 /* A short message for the status line (errors, downloads, dialogs for now). */
 void tetron_ui_notice(tetron_ui*, char const* text);
 

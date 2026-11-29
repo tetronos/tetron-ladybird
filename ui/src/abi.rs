@@ -16,7 +16,8 @@ use std::time::Duration;
 
 use crate::app::{App, Msg};
 use crate::input::{Input, Parser};
-use crate::screen::{Frame, Screen};
+use crate::gfx::Color;
+use crate::screen::{Frame, Screen, TextChar};
 use crate::term::Term;
 use crate::utils::log;
 
@@ -32,9 +33,27 @@ pub struct CMsg {
     text: *const c_char,
 }
 
+#[repr(C)]
+pub struct CTextChar {
+    x: i32,
+    y: i32,
+    height: i32,
+    text: [c_char; 16],
+    fg: u32,
+    bg: u32,
+    flags: u32,
+}
+
+const NO_BG: u32 = 0xFF00_0000;
+
+fn rgb(value: u32) -> Color {
+    Color::new((value >> 16) as u8, (value >> 8) as u8, value as u8)
+}
+
 enum Event {
     Input(Vec<Input>),
     Frame(Frame),
+    Text(Vec<TextChar>),
     PageState { url: String, title: String, loading: bool, back: bool, forward: bool },
     Hover(Option<String>),
     Notice(String),
@@ -144,6 +163,7 @@ pub extern "C" fn tetron_ui_start(terminal_fd: c_int, wake_fd: c_int, argc: c_in
                 match event {
                     Event::Input(inputs) => inputs.into_iter().for_each(|input| app.handle(input)),
                     Event::Frame(frame) => app.set_frame(frame),
+                    Event::Text(text) => app.set_text(text),
                     Event::PageState { url, title, loading, back, forward } => app.set_page_state(url, title, loading, back, forward),
                     Event::Hover(url) => app.set_hovered_link(url),
                     Event::Notice(text) => app.set_notice(text),
@@ -276,4 +296,24 @@ pub extern "C" fn tetron_ui_hovered_link(ptr: *mut TetronUi, _tab: u32, url: *co
 pub extern "C" fn tetron_ui_notice(ptr: *mut TetronUi, text: *const c_char) {
     let Some(ui) = ui(ptr) else { return };
     send(ui, Event::Notice(str_arg(text).unwrap_or_default()));
+}
+
+#[no_mangle]
+pub extern "C" fn tetron_ui_page_text(ptr: *mut TetronUi, _tab: u32, chars: *const CTextChar, count: u32) {
+    let Some(ui) = ui(ptr) else { return };
+    let chars = if chars.is_null() || count == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(chars, count as usize) } };
+    let text = chars
+        .iter()
+        .map(|c| TextChar {
+            x: c.x,
+            y: c.y,
+            height: c.height,
+            text: unsafe { CStr::from_ptr(c.text.as_ptr()) }.to_string_lossy().into_owned(),
+            fg: rgb(c.fg),
+            bg: if c.bg == NO_BG { None } else { Some(rgb(c.bg)) },
+            flags: c.flags,
+        })
+        .filter(|c| !c.text.is_empty())
+        .collect();
+    send(ui, Event::Text(text));
 }

@@ -27,6 +27,25 @@ pub struct Frame {
     pub pixels: Vec<u8>,
 }
 
+/// One character of page text from the engine, positioned in page device pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextChar {
+    pub x: i32,
+    pub y: i32,
+    pub height: i32,
+    pub text: String,
+    pub fg: Color,
+    /// None: the page pixels decide the background.
+    pub bg: Option<Color>,
+    pub flags: u32,
+}
+
+/// Squared distance between two colors.
+fn distance(a: Color, b: Color) -> i32 {
+    let (dr, dg, db) = (a.r as i32 - b.r as i32, a.g as i32 - b.g as i32, a.b as i32 - b.b as i32);
+    dr * dr + dg * dg + db * db
+}
+
 pub struct Screen {
     cols: u32,
     rows: u32,
@@ -94,6 +113,43 @@ impl Screen {
         }
     }
 
+    /// Draw page text over the page cells of rows `top..top + rows`.
+    ///
+    /// A character goes to the cell under the middle of its line. Pages use
+    /// fonts about one cell wide (the layout width is the terminal's), but not
+    /// exactly: when a character lands on a cell already taken in its row, it
+    /// moves to the next free cell, so words stay whole instead of losing
+    /// letters. The cell background is the page's text background when known,
+    /// else the sampled page color most unlike the text color (the samples
+    /// under a glyph mix glyph and background pixels).
+    pub fn draw_page_text(&self, cells: &mut [Cell], text: &[TextChar], top: u32, rows: u32) {
+        let rows = rows.min(self.rows.saturating_sub(top));
+        let mut next_free = vec![0u32; rows as usize];
+        for ch in text {
+            let middle = ch.y + ch.height / 2;
+            if ch.x < 0 || middle < 0 {
+                continue;
+            }
+            let row = middle as u32 / CELL_H;
+            if row >= rows {
+                continue;
+            }
+            let col = (ch.x as u32 / CELL_W).max(next_free[row as usize]);
+            let width = ch.text.width().max(1) as u32;
+            if col + width > self.cols {
+                continue;
+            }
+            for i in 0..width {
+                let cell = &mut cells[((top + row) * self.cols + col + i) as usize];
+                let (a, b, c, d) = cell.quadrant;
+                let bg = ch.bg.unwrap_or_else(|| *[a, b, c, d].iter().max_by_key(|q| distance(**q, ch.fg)).unwrap());
+                cell.quadrant = (bg, bg, bg, bg);
+                cell.grapheme = Some(Arc::new(Grapheme { char: ch.text.clone(), index: i as usize, width: width as usize, color: ch.fg }));
+            }
+            next_free[row as usize] = col + width;
+        }
+    }
+
     /// Write `text` at (`x`, `y`) in `fg` on `bg`, clipped to `max_width` cells.
     /// Returns the number of cells used.
     pub fn draw_text(&self, cells: &mut [Cell], x: u32, y: u32, text: &str, fg: Color, bg: Color, max_width: u32) -> u32 {
@@ -143,5 +199,44 @@ impl Screen {
             }
         }
         self.painter.end(cursor)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ch(x: i32, y: i32, text: &str) -> TextChar {
+        TextChar { x, y, height: 4, text: text.into(), fg: Color::new(0, 0, 0), bg: None, flags: 0 }
+    }
+
+    fn row_text(screen: &Screen, cells: &[Cell], row: u32) -> String {
+        (0..screen.cols)
+            .map(|x| cells[(row * screen.cols + x) as usize].grapheme.as_ref().map_or(" ".to_owned(), |g| g.char.clone()))
+            .collect::<String>()
+            .trim_end()
+            .to_owned()
+    }
+
+    #[test]
+    fn text_lands_in_cells_and_squeezes() {
+        let mut screen = Screen::new(File::create("/dev/null").unwrap()).unwrap();
+        screen.resize(10, 3);
+        let mut cells = screen.blank(Color::new(255, 255, 255));
+        // "abc" with glyphs narrower than a cell (1 device px apart): no letter lost.
+        let text = [ch(0, 0, "a"), ch(1, 0, "b"), ch(2, 0, "c"), ch(8, 4, "x")];
+        screen.draw_page_text(&mut cells, &text, 1, 2);
+        assert_eq!(row_text(&screen, &cells, 1), "abc");
+        assert_eq!(row_text(&screen, &cells, 2), "    x");
+    }
+
+    #[test]
+    fn text_background_is_the_color_unlike_the_text() {
+        let mut screen = Screen::new(File::create("/dev/null").unwrap()).unwrap();
+        screen.resize(2, 2);
+        let mut cells = screen.blank(Color::new(250, 250, 250));
+        cells[2].quadrant.0 = Color::new(20, 20, 20); // a dark glyph sample
+        screen.draw_page_text(&mut cells, &[ch(0, 0, "a")], 1, 1);
+        assert_eq!(cells[2].quadrant.1, Color::new(250, 250, 250));
     }
 }
