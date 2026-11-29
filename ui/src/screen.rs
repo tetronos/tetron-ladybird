@@ -135,6 +135,12 @@ impl Screen {
                 continue;
             }
             let col = (ch.x as u32 / CELL_W).max(next_free[row as usize]);
+            // A space keeps its cell between two words but draws nothing, so
+            // the page pixels stay visible there.
+            if ch.text == " " {
+                next_free[row as usize] = col + 1;
+                continue;
+            }
             let width = ch.text.width().max(1) as u32;
             if col + width > self.cols {
                 continue;
@@ -224,9 +230,9 @@ mod tests {
         screen.resize(10, 3);
         let mut cells = screen.blank(Color::new(255, 255, 255));
         // "abc" with glyphs narrower than a cell (1 device px apart): no letter lost.
-        let text = [ch(0, 0, "a"), ch(1, 0, "b"), ch(2, 0, "c"), ch(8, 4, "x")];
+        let text = [ch(0, 0, "a"), ch(1, 0, "b"), ch(2, 0, " "), ch(3, 0, "c"), ch(8, 4, "x")];
         screen.draw_page_text(&mut cells, &text, 1, 2);
-        assert_eq!(row_text(&screen, &cells, 1), "abc");
+        assert_eq!(row_text(&screen, &cells, 1), "ab c");
         assert_eq!(row_text(&screen, &cells, 2), "    x");
     }
 

@@ -7,6 +7,7 @@
  */
 #pragma once
 
+#include <LibCore/Promise.h>
 #include <LibWebView/Application.h>
 
 #include "tetron_ui.h"

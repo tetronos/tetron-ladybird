@@ -66,8 +66,8 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
     TRY(Core::System::fcntl(terminal_fd, F_SETFD, FD_CLOEXEC));
     auto log = TRY(log_path());
     int log_fd = TRY(Core::System::open(log, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644));
-    TRY(Core::System::dup2(log_fd, STDOUT_FILENO));
-    TRY(Core::System::dup2(log_fd, STDERR_FILENO));
+    if (::dup2(log_fd, STDOUT_FILENO) < 0 || ::dup2(log_fd, STDERR_FILENO) < 0)
+        return Error::from_syscall("dup2"sv, errno);
     TRY(Core::System::close(log_fd));
 
     // 2. The UI and its wake pipe (non-blocking: the UI never waits on us).
@@ -78,11 +78,14 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
     if (!ui)
         return Error::from_string_literal("cannot start the terminal UI");
 
-    // 3. Ladybird. Its own option parser sees only the program name: our
-    // options belong to the UI.
-    StringView program = arguments.strings[0];
-    char* argv0[] = { arguments.argv[0], nullptr };
-    Main::Arguments engine_arguments { .argc = 1, .argv = argv0, .strings = { &program, 1 } };
+    // 3. Ladybird. Its option parser sees only the program name and the
+    // options we choose: the user's options belong to the UI.
+    // --force-cpu-painting: the UI samples page pixels, so frames must be in
+    // CPU memory, and a page of 2 x 4 pixels per cell is cheap to paint there.
+    char force_cpu[] = "--force-cpu-painting";
+    char* engine_argv[] = { arguments.argv[0], force_cpu, nullptr };
+    StringView engine_strings[] = { arguments.strings[0], "--force-cpu-painting"sv };
+    Main::Arguments engine_arguments { .argc = 2, .argv = engine_argv, .strings = { engine_strings, 2 } };
     auto app = TRY(Tetron::TetronApplication::create(engine_arguments));
     app->set_ui(ui);
 

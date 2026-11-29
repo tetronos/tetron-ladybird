@@ -41,8 +41,8 @@ pub mod kind {
     pub const RESIZE: u32 = 12;
 }
 
-/// Device pixels the page scrolls per wheel notch: three cell rows.
-const WHEEL_PX: i32 = 3 * CELL_H as i32;
+/// Terminal rows the page scrolls per wheel notch.
+const WHEEL_ROWS: f64 = 3.0;
 
 /// Light theme, as tetron-browser and the tetron-wm Start Page.
 const BAR_BG: Color = Color::new(232, 232, 232);
@@ -191,8 +191,12 @@ impl App {
             Input::Mouse { kind: mouse, button, col, row, mods } => self.mouse(mouse, button, col, row, mods),
             Input::Wheel { col, row, dx, dy, mods } => {
                 if self.in_page(row) {
+                    // Ladybird reads wheel deltas in CSS pixels: a cell row is
+                    // CELL_H device pixels, CELL_H / ratio CSS pixels.
                     let (x, y) = self.page_px(col, row);
-                    self.send(Msg { kind: kind::WHEEL, x, y, a: dx * WHEEL_PX, b: dy * WHEEL_PX, modifiers: mods, ..Default::default() });
+                    let (_, _, ratio) = self.viewport();
+                    let step = (WHEEL_ROWS * CELL_H as f64 / ratio).round() as i32;
+                    self.send(Msg { kind: kind::WHEEL, x, y, a: dx * step, b: dy * step, modifiers: mods, ..Default::default() });
                 }
             }
             Input::Focus(_) => (),

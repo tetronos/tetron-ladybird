@@ -74,7 +74,7 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
         }
         send_text();
     };
-    m_text_request_timer = Core::Timer::create_single_shot(150, [this] {
+    m_text_request_timer = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(150), [this] {
         m_whole_tree_pending = true;
         request_accessibility_tree();
     });
@@ -100,7 +100,10 @@ void TetronView::send_page_state()
 
 void TetronView::schedule_text_request()
 {
-    m_text_request_timer->restart();
+    // At most one request per timer period: a page that presents frames all
+    // the time (animation, smooth scrolling) still gets its text refreshed.
+    if (!m_text_request_timer->is_active())
+        m_text_request_timer->start();
 }
 
 // "#rrggbb", "rgb(...)" or "rgba(...)" to 0xRRGGBB; transparent or unknown gives `fallback`.
@@ -120,6 +123,9 @@ void TetronView::send_text()
     for (auto id : m_tree.text_leaves_in_order()) {
         auto const* node = m_tree.node(id);
         if (!node || node->character_offsets.is_empty())
+            continue;
+        // Text for screen readers only (visually hidden, clipped to a pixel).
+        if (node->bounds.width() <= 1 || node->bounds.height() <= 1)
             continue;
 
         // Style: color and background come with the text leaf. A link is an
@@ -151,7 +157,8 @@ void TetronView::send_text()
             while (line + 1 < breaks.size() && static_cast<size_t>(breaks[line + 1]) <= index)
                 ++line;
             auto offset = node->character_offsets[index++];
-            if (code_point == ' ' || code_point == '\n' || code_point == '\t')
+            // Spaces are sent too: the UI keeps them between words.
+            if (code_point == '\n' || code_point == '\t')
                 continue;
             int line_height = line < node->line_heights.size() ? node->line_heights[line] : node->bounds.height();
 
@@ -185,17 +192,26 @@ void TetronView::did_accept_presented_backing_store(i32, Gfx::IntRect)
             return;
         weak_this->m_frame_scheduled = false;
         weak_this->send_frame();
+        // A new frame can show the page scrolled or changed: refresh its text.
+        weak_this->schedule_text_request();
     });
 }
 
 void TetronView::send_frame()
 {
     auto frame = backing_stores().displayed_frame();
-    if (!frame.has_value() || !frame->shared_image_buffer)
+    if (!frame.has_value() || !frame->shared_image_buffer) {
         return;
+    }
     auto bitmap = frame->shared_image_buffer->bitmap_if_present();
-    if (!bitmap)
+    if (!bitmap) {
+        // The request for frames in CPU memory goes to the Compositor only if
+        // it already runs; the view can be made before it starts. Send the
+        // request again (the setter ignores an unchanged value, hence the toggle).
+        set_presents_from_cpu_memory(false);
+        set_presents_from_cpu_memory(true);
         return;
+    }
     // The UI reads BGRA; convert the rare RGBA frame.
     if (bitmap->format() == Gfx::BitmapFormat::RGBA8888) {
         auto size = bitmap->size();
@@ -322,17 +338,20 @@ void TetronView::handle_message(tetron_msg const& msg)
         stop_loading();
         break;
     case TETRON_MSG_KEY: {
+        // Key events can not be copied: make the press and the release.
         auto code_point = static_cast<u32>(msg.a);
-        Web::KeyEvent event {};
-        event.key = key_code(msg.b, code_point);
-        event.modifiers = modifiers(msg.modifiers);
-        event.code_point = msg.b == TETRON_KEY_NONE ? code_point : 0;
-        event.type = Web::KeyEvent::Type::KeyDown;
-        event.should_insert_text = event.code_point != 0 && !(msg.modifiers & (TETRON_MOD_CTRL | TETRON_MOD_ALT));
-        enqueue_input_event(event);
-        event.type = Web::KeyEvent::Type::KeyUp;
-        event.should_insert_text = false;
-        enqueue_input_event(move(event));
+        auto key_event = [&](Web::KeyEvent::Type type) {
+            Web::KeyEvent event {};
+            event.type = type;
+            event.key = key_code(msg.b, code_point);
+            event.modifiers = modifiers(msg.modifiers);
+            event.code_point = msg.b == TETRON_KEY_NONE ? code_point : 0;
+            event.should_insert_text = type == Web::KeyEvent::Type::KeyDown && event.code_point != 0
+                && !(msg.modifiers & (TETRON_MOD_CTRL | TETRON_MOD_ALT));
+            return event;
+        };
+        enqueue_input_event(key_event(Web::KeyEvent::Type::KeyDown));
+        enqueue_input_event(key_event(Web::KeyEvent::Type::KeyUp));
         break;
     }
     case TETRON_MSG_MOUSE_DOWN:
