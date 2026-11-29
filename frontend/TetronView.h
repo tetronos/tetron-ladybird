@@ -1,0 +1,40 @@
+/*
+ * TetronView: one browser tab as Ladybird sees it. A HeadlessWebView (no
+ * window) whose frames, page state and input go to and from the terminal UI
+ * through tetron_ui.h. Modelled on Ladybird's own LibWebView/TerminalWebView,
+ * so a Ladybird update that changes these calls shows the fix in that file.
+ *
+ * Copyright (c) 2026, the tetron-ladybird developers. BSD-3-Clause.
+ */
+#pragma once
+
+#include <LibWebView/HeadlessWebView.h>
+
+#include "tetron_ui.h"
+
+namespace Tetron {
+
+class TetronView final : public WebView::HeadlessWebView {
+public:
+    static NonnullOwnPtr<TetronView> create(Core::AnonymousBuffer theme, tetron_ui* ui);
+
+    // Act on one message from the UI.
+    void handle_message(tetron_msg const&);
+
+private:
+    TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewport_size, tetron_ui* ui);
+
+    // ^ViewImplementation: the Compositor presented a new frame.
+    virtual void did_accept_presented_backing_store(i32 bitmap_id, Gfx::IntRect damage_rect) override;
+
+    void send_frame();
+    void send_page_state();
+    void apply_viewport();
+
+    tetron_ui* m_ui { nullptr };
+    bool m_frame_scheduled { false };
+    bool m_loading { false };
+    ByteString m_title;
+};
+
+}

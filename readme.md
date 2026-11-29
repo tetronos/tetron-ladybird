@@ -12,7 +12,11 @@ Needs Docker. The Ladybird release used is named in `ladybird.tag`.
 
 ```sh
 scripts/ladybird-build.sh      # fetch, build and install Ladybird to build/ladybird-prefix (long, first time)
+scripts/build.sh               # build the UI and adapter, install build/ladybird-prefix/bin/tetron-ladybird
+build/ladybird-prefix/bin/tetron-ladybird https://en.wikipedia.org/
 ```
+
+Logs go to `~/.local/state/tetron-ladybird/log`.
 
 ## License
 

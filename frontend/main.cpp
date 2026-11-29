@@ -1,0 +1,114 @@
+/*
+ * tetron-ladybird: a web browser for the terminal on the Ladybird engine.
+ *
+ * Start-up order matters:
+ * 1. Keep the terminal (a duplicate of stdout) for the UI, then send stdout
+ *    and stderr to a log file. Ladybird's helper processes inherit them, so
+ *    nothing they print can draw over the page.
+ * 2. Start the terminal UI (Rust) with that fd and a wake pipe.
+ * 3. Create the Ladybird application, then one view (tab), and watch the
+ *    wake pipe on the event loop to carry UI messages to the view.
+ *
+ * Copyright (c) 2026, the tetron-ladybird developers. BSD-3-Clause.
+ */
+
+#include <AK/LexicalPath.h>
+#include <LibCore/EventLoop.h>
+#include <LibCore/Notifier.h>
+#include <LibCore/System.h>
+#include <LibGfx/SystemTheme.h>
+#include <LibMain/Main.h>
+#include <LibWebView/URL.h>
+#include <LibWebView/Utilities.h>
+
+#include <fcntl.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+#include "TetronApplication.h"
+#include "TetronView.h"
+
+// mkdir that accepts a directory that is already there.
+static ErrorOr<void> make_directory(ByteString const& path)
+{
+    auto result = Core::System::mkdir(path, 0700);
+    if (result.is_error() && result.error().code() != EEXIST)
+        return result.release_error();
+    return {};
+}
+
+// $XDG_STATE_HOME/tetron-ladybird/log (default ~/.local/state/...): where
+// stdout and stderr of this process and every helper process go.
+static ErrorOr<ByteString> log_path()
+{
+    ByteString base;
+    if (auto const* state = getenv("XDG_STATE_HOME"); state && *state)
+        base = state;
+    else if (auto const* home = getenv("HOME"); home && *home)
+        base = ByteString::formatted("{}/.local/state", home);
+    else
+        base = "/tmp";
+    auto dir = ByteString::formatted("{}/tetron-ladybird", base);
+    TRY(make_directory(base));
+    TRY(make_directory(dir));
+    return ByteString::formatted("{}/log", dir);
+}
+
+ErrorOr<int> ladybird_main(Main::Arguments arguments)
+{
+    if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)) {
+        warnln("tetron-ladybird runs in a terminal");
+        return 1;
+    }
+
+    // 1. Terminal for the UI, log file for everything printed.
+    int terminal_fd = TRY(Core::System::dup(STDOUT_FILENO));
+    TRY(Core::System::fcntl(terminal_fd, F_SETFD, FD_CLOEXEC));
+    auto log = TRY(log_path());
+    int log_fd = TRY(Core::System::open(log, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644));
+    TRY(Core::System::dup2(log_fd, STDOUT_FILENO));
+    TRY(Core::System::dup2(log_fd, STDERR_FILENO));
+    TRY(Core::System::close(log_fd));
+
+    // 2. The UI and its wake pipe (non-blocking: the UI never waits on us).
+    int wake[2];
+    if (pipe2(wake, O_CLOEXEC | O_NONBLOCK) != 0)
+        return Error::from_syscall("pipe2"sv, errno);
+    auto* ui = tetron_ui_start(terminal_fd, wake[1], arguments.argc, arguments.argv);
+    if (!ui)
+        return Error::from_string_literal("cannot start the terminal UI");
+
+    // 3. Ladybird. Its own option parser sees only the program name: our
+    // options belong to the UI.
+    StringView program = arguments.strings[0];
+    char* argv0[] = { arguments.argv[0], nullptr };
+    Main::Arguments engine_arguments { .argc = 1, .argv = argv0, .strings = { &program, 1 } };
+    auto app = TRY(Tetron::TetronApplication::create(engine_arguments));
+    app->set_ui(ui);
+
+    auto theme_path = LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv);
+    auto theme = TRY(Gfx::load_system_theme(theme_path.string()));
+    auto view = Tetron::TetronView::create(move(theme), ui);
+
+    // UI messages: drain the pipe, then every queued message.
+    auto notifier = Core::Notifier::construct(wake[0], Core::Notifier::Type::Read);
+    notifier->on_activation = [&] {
+        char buffer[256];
+        while (read(wake[0], buffer, sizeof(buffer)) > 0) { }
+        tetron_msg msg {};
+        while (tetron_ui_poll(ui, &msg)) {
+            if (msg.kind == TETRON_MSG_QUIT) {
+                Core::EventLoop::current().quit(0);
+                return;
+            }
+            view->handle_message(msg);
+        }
+    };
+
+    if (auto url = WebView::sanitize_url(StringView { tetron_ui_start_url(ui), strlen(tetron_ui_start_url(ui)) }); url.has_value())
+        view->load_from_browser_ui(*url);
+
+    auto status = app->execute();
+    tetron_ui_stop(ui);
+    return status;
+}
