@@ -44,6 +44,7 @@ private:
     void deliver_frame();
     void send_page_state();
     void apply_cell_fonts();
+    void apply_placeholder_names();
     void apply_viewport();
 
     // Page text comes from the accessibility tree: every text leaf with the

@@ -157,6 +157,9 @@ enum tetron_text_flag {
      * color for controls), so the UI takes the background from the pixels
      * and picks black or white text on it. */
     TETRON_TEXT_FIELD = 16,
+    /* Hint text (an empty field's placeholder): drawn halfway between the
+     * text color and the background. */
+    TETRON_TEXT_DIM = 32,
 };
 
 /* All visible text of a tab, replacing what was sent before. Copied. */

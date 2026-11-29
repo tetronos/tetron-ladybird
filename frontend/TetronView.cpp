@@ -93,9 +93,13 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
         m_loading = loading;
         send_page_state();
     };
-    on_top_level_navigation_commit = [this] { apply_cell_fonts(); };
+    on_top_level_navigation_commit = [this] {
+        apply_cell_fonts();
+        apply_placeholder_names();
+    };
     on_load_finish = [this](URL::URL const&) {
         apply_cell_fonts();
+        apply_placeholder_names();
         send_page_state();
         schedule_text_request();
     };
@@ -124,6 +128,12 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
     };
     m_text_request_timer = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(150), [this] {
         trace("tree request"sv);
+        // The page scripts once more, for a document that got them neither
+        // at commit (which can still be the previous document) nor at load
+        // finish (which a busy site reaches late or never). Each runs once
+        // per document; later calls return at once.
+        apply_cell_fonts();
+        apply_placeholder_names();
         m_whole_tree_pending = true;
         request_accessibility_tree();
     });
@@ -178,6 +188,25 @@ void TetronView::apply_cell_fonts()
         "document.adoptedStyleSheets=[...document.adoptedStyleSheets,s];}})()",
         font_size, cell_height));
     run_javascript(script);
+}
+
+// Placeholders as names: the accessibility tree has no placeholder, and
+// Ladybird's accessible name does not fall back to it (HTML-AAM says it
+// should), so an empty search box would show no hint. This gives every
+// field that has a placeholder and no other name an aria-label with the
+// placeholder text; send_text() shows an empty field's name dimmed. Fields
+// added later (most search boxes are) are caught by a mutation observer,
+// throttled to one pass per half second. Remove once Ladybird does this.
+void TetronView::apply_placeholder_names()
+{
+    run_javascript(
+        "(()=>{if(document.__tetronPlaceholders)return;document.__tetronPlaceholders=1;"
+        "const q='input[placeholder]:not([aria-label]):not([aria-labelledby]),"
+        "textarea[placeholder]:not([aria-label]):not([aria-labelledby])';"
+        "let t=0;const f=()=>{t=0;for(const e of document.querySelectorAll(q))"
+        "if(e.placeholder&&!(e.labels&&e.labels.length))e.setAttribute('aria-label',e.placeholder)};"
+        "f();new MutationObserver(()=>{if(!t)t=setTimeout(f,500)})"
+        ".observe(document.documentElement,{childList:true,subtree:true})})()"_string);
 }
 
 void TetronView::did_request_context_menu(WebView::ContextMenuRequest request)
@@ -278,6 +307,10 @@ void TetronView::send_text()
         i64 id;
         size_t order;
         Gfx::IntRect bounds;
+        // A popup (listbox, menu, dialog, tooltip) hides all other text in
+        // its box, before or after it in the tree: a search box's
+        // suggestions sit in the header, above content that comes later.
+        bool popup { false };
     };
     Vector<Overlay> overlays;
     HashMap<i64, size_t> order;
@@ -297,14 +330,26 @@ void TetronView::send_text()
             if (!n)
                 continue;
             order.set(id, order.size());
-            if (!n->value.is_empty() && n->role != "text leaf"sv && !n->bounds.is_empty())
+            // An empty editable field with no content of its own shows its
+            // name, dimmed, where a browser shows the placeholder: the tree
+            // has no placeholder, but the name falls back to it.
+            if (n->is_editable && getenv("TETRON_DEBUG_FIELDS"))
+                warnln("debug-field: role {} name '{}' value '{}' children {} bounds {}", n->role, n->name, n->value, n->child_ids.size(), n->bounds);
+            bool shows_name = n->is_editable && n->value.is_empty() && n->child_ids.is_empty() && !n->name.is_empty();
+            if ((!n->value.is_empty() || shows_name) && n->role != "text leaf"sv && !n->bounds.is_empty())
                 fields.append(id);
             // A full-width band (a header, an app shell whose content flows
             // past it) is not an overlay; previews and dialogs are narrower.
             auto area = static_cast<double>(n->bounds.width()) * n->bounds.height();
             bool narrow = n->bounds.width() < 0.8 * (viewport.width().value() / ratio);
-            if ((depth == 2 || depth == 3) && area > 0 && area < 0.6 * viewport_area && narrow)
-                overlays.append({ id, order.size() - 1, n->bounds });
+            bool popup_role = n->role == "listbox"sv || n->role == "menu"sv || n->role == "dialog"sv
+                || n->role == "alertdialog"sv || n->role == "tooltip"sv;
+            if (area > 0 && area < 0.6 * viewport_area && narrow) {
+                if (popup_role)
+                    overlays.append({ id, order.size() - 1, n->bounds, true });
+                else if (depth == 2 || depth == 3)
+                    overlays.append({ id, order.size() - 1, n->bounds, false });
+            }
             for (size_t i = n->child_ids.size(); i > 0; --i)
                 stack.append({ n->child_ids[i - 1], depth + 1 });
         }
@@ -420,6 +465,8 @@ void TetronView::send_text()
             bool hidden = any_of(overlays, [&](auto const& overlay) {
                 if (is_inside(id, overlay.id))
                     return !overlay.bounds.contains(position);
+                if (overlay.popup)
+                    return overlay.bounds.contains(position);
                 return overlay.order > leaf_order && overlay.bounds.contains(position);
             });
             if (hidden)
@@ -465,7 +512,11 @@ void TetronView::send_text()
         int height = static_cast<int>(node->bounds.height() * ratio);
         if (width < 4 * 2 || height < 4)
             continue;
-        auto lines = node->value.bytes_as_string_view().split_view('\n', SplitBehavior::KeepEmpty);
+        bool placeholder = node->value.is_empty();
+        auto shown = placeholder ? node->name : node->value;
+        auto lines = shown.bytes_as_string_view().split_view('\n', SplitBehavior::KeepEmpty);
+        if (placeholder && lines.size() > 1)
+            lines.resize(1);
         int max_rows = max(1, height / 4);
         int max_cols = width / 2 - 2;
         // A single line field: centred; a text area: from its top, past its
@@ -484,7 +535,7 @@ void TetronView::send_text()
                 ch.height = 4;
                 ch.fg = 0x000000;
                 ch.bg = TETRON_NO_BG;
-                ch.flags = TETRON_TEXT_FIELD;
+                ch.flags = TETRON_TEXT_FIELD | (placeholder ? TETRON_TEXT_DIM : 0);
                 ch.run = static_cast<u32>(pair_int_hash(static_cast<u32>(id), 0x10000u + r));
                 StringBuilder builder;
                 builder.append_code_point(code_points[i]);

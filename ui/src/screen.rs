@@ -49,6 +49,9 @@ const INK_THRESHOLD: i32 = 12;
 /// TextChar::flags bit (TETRON_TEXT_FIELD): the text of a form field, whose
 /// colors the UI picks from the pixels.
 pub const TEXT_FIELD: u32 = 16;
+/// TextChar::flags bit (TETRON_TEXT_DIM): hint text, drawn halfway between
+/// its color and the background.
+pub const TEXT_DIM: u32 = 32;
 
 /// How far right a run may move to avoid text already drawn in its row.
 const MAX_SHIFT: u32 = 2;
@@ -280,6 +283,7 @@ impl Screen {
             }
             let bg = ch.bg.unwrap_or_else(|| run_bg.get(&ch.run).map_or(Color::new(255, 255, 255), |(_, c)| *c));
             let fg = field_colors.get(&ch.run).map_or(ch.fg, |&(fg, _)| fg);
+            let fg = if ch.flags & TEXT_DIM != 0 { fg.avg_with(bg) } else { fg };
             placed.push((ch, fg, col, row, width, bg, first_col, last_col, first_row, last_row));
         }
 
