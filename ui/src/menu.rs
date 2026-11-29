@@ -96,6 +96,18 @@ impl Menu {
         items
     }
 
+    /// The entries for a right click on the address field: the URL, plain or
+    /// as a Markdown link with the page title (for pasting into documents).
+    /// `url` is the text in the field while it is being edited.
+    pub fn build_address(url: &str, title: &str) -> Vec<(String, Action)> {
+        if url.is_empty() || url == "about:blank" {
+            return Vec::new();
+        }
+        let mut items = vec![("Copy address".to_owned(), Action::Copy(url.to_owned()))];
+        items.push(("Copy as Markdown link".to_owned(), Action::Copy(markdown_link(title, url))));
+        items
+    }
+
     /// A menu at the mouse cell, moved to stay inside `cols` x `rows`
     /// (rows below `top` only, so it never covers the tab strip).
     pub fn new(items: Vec<(String, Action)>, col: u32, row: u32, cols: u32, rows: u32, top: u32) -> Menu {
@@ -146,6 +158,22 @@ impl Menu {
 
 /// OSC 52: put `text` on the clipboard of the terminal (and of the machine
 /// it runs on, over SSH and in tetron-wm too).
+/// `[title](url)`, with the characters that would end the title or the URL
+/// early escaped; the URL stands in for an empty title.
+pub fn markdown_link(title: &str, url: &str) -> String {
+    let title = title.trim();
+    let title = if title.is_empty() { url } else { title };
+    let mut label = String::new();
+    for c in title.chars() {
+        if matches!(c, '[' | ']' | '\\') {
+            label.push('\\');
+        }
+        label.push(c);
+    }
+    let target = url.replace('(', "%28").replace(')', "%29").replace(' ', "%20");
+    format!("[{label}]({target})")
+}
+
 pub fn osc52(text: &str) -> String {
     const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let bytes = text.as_bytes();
@@ -206,6 +234,16 @@ mod tests {
         assert!(menu.col + w <= 80 && menu.row + h <= 23);
         assert_eq!(menu.item_at(menu.col + 1, menu.row + 1), Some(0));
         assert_eq!(menu.item_at(menu.col + 1, menu.row), None, "border");
+    }
+
+    #[test]
+    fn markdown_links() {
+        assert_eq!(markdown_link("Rust [lang]", "https://x.org/a_(b)"), "[Rust \\[lang\\]](https://x.org/a_%28b%29)");
+        assert_eq!(markdown_link("  ", "https://x.org/"), "[https://x.org/](https://x.org/)");
+        assert!(Menu::build_address("about:blank", "").is_empty());
+        let items = Menu::build_address("https://x.org/", "X");
+        assert_eq!(items[0].1, Action::Copy("https://x.org/".into()));
+        assert_eq!(items[1].1, Action::Copy("[X](https://x.org/)".into()));
     }
 
     #[test]

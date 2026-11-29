@@ -143,7 +143,9 @@ pub extern "C" fn tetron_ui_cli(argc: c_int, argv: *const *const c_char) -> c_in
              -h, --help                 this help\n\n\
              Keys: Ctrl+L address, Ctrl+T new tab, Ctrl+W close tab, Ctrl+PageUp/PageDown tabs,\n\
              Ctrl+D bookmark, Alt+Left/Right back/forward, Ctrl+R reload, Ctrl+Q quit.\n\
-             Mouse: everything has a button; right click for the menu, middle click opens a link in a new tab."
+             Mouse: everything has a button; right click for the menu (on the address field: copy the\n\
+             address, plain or as a Markdown link), middle click opens a link in a new tab.\n\
+             In the address field Ctrl+C copies and Ctrl+X cuts."
         );
         return 0;
     }

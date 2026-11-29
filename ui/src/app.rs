@@ -491,6 +491,20 @@ impl App {
         }
     }
 
+    /// The copy menu of the address field, below the clicked cell. While
+    /// the field is being edited it copies the typed text.
+    fn address_menu(&mut self, col: u32, row: u32) {
+        let page = self.page();
+        let url = match &self.editor {
+            Some(editor) if !editor.text.is_empty() => editor.text.iter().collect(),
+            _ => page.url.clone(),
+        };
+        let items = Menu::build_address(&url, &page.title);
+        if !items.is_empty() {
+            self.menu = Some(Menu::new(items, col, row + 1, self.size.cols, self.size.rows - 1, row + 1));
+        }
+    }
+
     /// Focus the address field with the URL selected.
     fn edit_url(&mut self) {
         let url = &self.page().url;
@@ -506,8 +520,14 @@ impl App {
         // Tab strip and navigation row: buttons act on release of the left
         // button; a middle click on a tab closes it.
         if row < PAGE_TOP {
+            let hit = self.buttons.iter().find(|(r, start, end, _)| *r == row && col >= *start && col < *end).map(|b| b.3);
+            // A right click on the address field opens its copy menu (on the
+            // press, as page menus do; the release then lands outside it).
+            if mouse == MouseKind::Down && button == input::RIGHT && hit == Some(Button::EditUrl) {
+                self.address_menu(col, row);
+                return;
+            }
             if mouse == MouseKind::Up {
-                let hit = self.buttons.iter().find(|(r, start, end, _)| *r == row && col >= *start && col < *end).map(|b| b.3);
                 match (hit, button) {
                     (Some(b), input::LEFT) => self.press(b),
                     (Some(Button::Tab(tab)), input::MIDDLE) => self.close_tab(tab),
@@ -575,6 +595,17 @@ impl App {
                     editor.selected = false;
                 }
                 Key::None if mods & CTRL != 0 && ch == 'a' => editor.selected = true,
+                // Ctrl+C copies the field's text (all of it: the field selects
+                // all or nothing); Ctrl+X also clears it when it is selected.
+                Key::None if mods & CTRL != 0 && (ch == 'c' || ch == 'x') => {
+                    let text: String = editor.text.iter().collect();
+                    if ch == 'x' {
+                        editor.replace_selection();
+                    }
+                    if !text.is_empty() {
+                        self.run(Action::Copy(text));
+                    }
+                }
                 Key::None if mods & CTRL != 0 && ch == 'u' => {
                     editor.text.clear();
                     editor.cursor = 0;
@@ -818,6 +849,43 @@ mod address_tests {
         app.handle(Input::Key { ch: 'd', key: Key::None, mods: ALT });
         app.handle(Input::Paste("news.ycombinator.com".into()));
         assert_eq!(enter(&mut app)[0].text.as_deref(), Some("news.ycombinator.com"));
+    }
+
+    /// The page in these tests is not the start page, so the field shows it.
+    fn on_page(app: &mut App) {
+        app.set_page_state(1, "https://ladybird.org/why".into(), "Why Ladybird".into(), false, false, false);
+    }
+
+    #[test]
+    fn ctrl_c_and_ctrl_x_copy_the_field() {
+        let mut app = app();
+        on_page(&mut app);
+        app.handle(Input::Key { ch: 'l', key: Key::None, mods: CTRL });
+        app.handle(Input::Key { ch: 'c', key: Key::None, mods: CTRL });
+        assert_eq!(app.terminal_output, [menu::osc52("https://ladybird.org/why")]);
+        assert!(app.editor.as_ref().is_some_and(|e| e.text.len() == 24), "Ctrl+C keeps the text");
+        app.handle(Input::Key { ch: 'x', key: Key::None, mods: CTRL });
+        assert!(app.editor.as_ref().is_some_and(|e| e.text.is_empty()), "Ctrl+X clears the selected text");
+        assert_eq!(app.terminal_output.len(), 2);
+    }
+
+    #[test]
+    fn right_click_on_address_field_copies() {
+        let mut app = app();
+        on_page(&mut app);
+        let mut screen = Screen::new(std::fs::File::create("/dev/null").unwrap()).unwrap();
+        app.render(&mut screen).unwrap();
+        app.handle(Input::Mouse { kind: MouseKind::Down, button: input::RIGHT, col: 30, row: 1, mods: 0 });
+        app.handle(Input::Mouse { kind: MouseKind::Up, button: input::RIGHT, col: 30, row: 1, mods: 0 });
+        let menu = app.menu.as_ref().expect("address menu open");
+        let labels: Vec<&str> = menu.items.iter().map(|i| i.0.as_str()).collect();
+        assert_eq!(labels, ["Copy address", "Copy as Markdown link"]);
+        // Second item: the Markdown link.
+        let (col, row) = (menu.col + 1, menu.row + 2);
+        app.handle(Input::Mouse { kind: MouseKind::Down, button: input::LEFT, col, row, mods: 0 });
+        app.handle(Input::Mouse { kind: MouseKind::Up, button: input::LEFT, col, row, mods: 0 });
+        assert!(app.menu.is_none());
+        assert_eq!(app.terminal_output, [menu::osc52("[Why Ladybird](https://ladybird.org/why)")]);
     }
 }
 
