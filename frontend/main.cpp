@@ -22,6 +22,7 @@
 #include <LibWebView/Utilities.h>
 
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -29,12 +30,38 @@
 #include "TetronApplication.h"
 #include "TetronView.h"
 
-// mkdir that accepts a directory that is already there.
+// mkdir -p: creates the missing parents too (a fresh account may have no
+// ~/.local yet) and accepts directories that are already there.
 static ErrorOr<void> make_directory(ByteString const& path)
 {
-    auto result = Core::System::mkdir(path, 0700);
-    if (result.is_error() && result.error().code() != EEXIST)
-        return result.release_error();
+    for (size_t i = 1; i <= path.length(); ++i) {
+        if (i < path.length() && path[i] != '/')
+            continue;
+        auto result = Core::System::mkdir(path.substring_view(0, i), 0700);
+        if (result.is_error() && result.error().code() != EEXIST)
+            return result.release_error();
+    }
+    return {};
+}
+
+// Ladybird puts its sockets in $XDG_RUNTIME_DIR, or /run/user/<uid> when that
+// is unset, and stops when neither exists (containers, su, some ssh or console
+// logins without a login manager). Then use a private folder in /tmp instead.
+static ErrorOr<void> ensure_runtime_directory()
+{
+    if (auto const* dir = getenv("XDG_RUNTIME_DIR"); dir && *dir && access(dir, W_OK) == 0)
+        return {};
+    auto run_user = ByteString::formatted("/run/user/{}", getuid());
+    if (access(run_user.characters(), W_OK) == 0)
+        return {};
+    auto fallback = ByteString::formatted("/tmp/tetron-ladybird-{}", getuid());
+    TRY(make_directory(fallback));
+    // Refuse a folder someone else made, which could read our sockets.
+    auto st = TRY(Core::System::lstat(fallback));
+    if (!S_ISDIR(st.st_mode) || st.st_uid != getuid())
+        return Error::from_string_literal("runtime folder in /tmp is not ours");
+    TRY(Core::System::chmod(fallback, 0700));
+    setenv("XDG_RUNTIME_DIR", fallback.characters(), 1);
     return {};
 }
 
@@ -64,6 +91,8 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
         warnln("tetron-ladybird runs in a terminal");
         return 1;
     }
+
+    TRY(ensure_runtime_directory());
 
     // 1. Terminal for the UI, log file for everything printed.
     int terminal_fd = TRY(Core::System::dup(STDOUT_FILENO));

@@ -6,6 +6,16 @@ Status: early, usable for reading and browsing. Design: [docs/DESIGN_tetron-lady
 
 tetron-ladybird is not an official Ladybird product; it is a separate program built on the Ladybird engine.
 
+## Install
+
+Linux amd64, Debian 13 or Ubuntu 24.04 and later (built against glibc 2.39). From the [TetronOS apt repository](https://github.com/tetronos/tetronos-apt):
+
+```sh
+sudo apt install tetron-ladybird
+```
+
+Or download the `.deb` or the zip from the [releases](https://github.com/tetronos/tetron-ladybird/releases). The zip runs from any folder: `tetron-ladybird/bin/tetron-ladybird`. The package installs to `/usr/lib/tetron-ladybird`, about 230 MB unpacked (the Ladybird engine, its helper processes and bundled libraries such as FFmpeg).
+
 ## Use
 
 ```sh
@@ -32,6 +42,15 @@ build/ladybird-prefix/bin/tetron-ladybird https://en.wikipedia.org/
 ```
 
 Logs go to `~/.local/state/tetron-ladybird/log`.
+
+## Release
+
+```sh
+scripts/release-tetron-ladybird.sh   # tests, build, dist/ zip and .deb (mkdeb from ../tetron-packaging)
+scripts/test-tetron-ladybird-deb.sh  # install the .deb in a clean Debian 13 and load a page
+```
+
+Then tag `v<version>` (the version in `ui/Cargo.toml`) and attach the four files in `dist/` to the GitHub release. The apt repository picks up the `.deb` from the release. Versions follow the TetronOS suite: 0.15.x until the TetronOS ISO moves everything to 1.x.x.
 
 ## License
 

@@ -1,0 +1,5 @@
+#!/bin/sh
+# /usr/bin/tetron-ladybird: starts the program in /usr/lib/tetron-ladybird.
+# exec with the real path, because Ladybird finds its helper processes
+# (libexec) and resources (share/Lagom) relative to the program file.
+exec /usr/lib/tetron-ladybird/bin/tetron-ladybird "$@"

@@ -1,0 +1,71 @@
+# Package description for mkdeb (https://github.com/tetronos/tetron-packaging),
+# built by scripts/release-tetron-ladybird.sh from the staged tree in
+# dist/tetron-ladybird. Paths are relative to this file.
+name = "tetron-ladybird"
+description = "Ladybird based web browser that runs in a terminal"
+long_description = """
+tetron-ladybird renders web pages with the Ladybird engine and draws them
+in the terminal: page text as real text, images as truecolor blocks, with
+mouse and keyboard input, tabs, bookmarks and a right-click menu. The
+command is tetron-ladybird; its files are in /usr/lib/tetron-ladybird."""
+section = "web"
+license = "BSD-2-Clause AND BSD-3-Clause"
+homepage = "https://github.com/tetronos/tetron-ladybird"
+maintainer = "TetronOS <noreply@tetron.invalid>"
+# Libraries the helper processes load from the system (mkdeb reads only the
+# main binary): sound (PulseAudio), Vulkan and X11-xcb for the compositor,
+# libatomic, libdrm (FFmpeg, loaded with dlopen). Fonts: Ladybird needs system fonts; Liberation is what Ladybird
+# documents, DejaVu gives the monospace face the cell font stylesheet asks for.
+depends = ["libpulse0", "libvulkan1", "libx11-xcb1", "libatomic1", "libdrm2", "fontconfig", "fonts-liberation2", "fonts-dejavu-core"]
+smoke = "tetron-ladybird --version"
+
+# The Ladybird libraries the binary links ship in this package (lib/).
+[soname_map]
+"liblagom-ak.so.0" = ""
+"liblagom-compositing.so.0" = ""
+"liblagom-core.so.0" = ""
+"liblagom-filesystem.so.0" = ""
+"liblagom-gc.so.0" = ""
+"liblagom-gfx.so.0" = ""
+"liblagom-imagedecoderclient.so.0" = ""
+"liblagom-ipc.so.0" = ""
+"liblagom-platformfeatures.so.0" = ""
+"liblagom-requests.so.0" = ""
+"liblagom-sandbox.so.0" = ""
+"liblagom-threading.so.0" = ""
+"liblagom-unicode.so.0" = ""
+"liblagom-url.so.0" = ""
+"liblagom-web.so.0" = ""
+"liblagom-webcommon.so.0" = ""
+"liblagom-webview.so.0" = ""
+
+[[files]]
+src = "binary"
+dst = "usr/lib/tetron-ladybird/bin/tetron-ladybird"
+mode = "0755"
+
+[[files]]
+src = "../dist/tetron-ladybird/libexec"
+dst = "usr/lib/tetron-ladybird/libexec"
+mode = "0755"
+
+[[files]]
+src = "../dist/tetron-ladybird/lib"
+dst = "usr/lib/tetron-ladybird/lib"
+mode = "0755"
+
+[[files]]
+src = "../dist/tetron-ladybird/share"
+dst = "usr/lib/tetron-ladybird/share"
+mode = "0644"
+
+[[files]]
+src = "tetron-ladybird"
+dst = "usr/bin/tetron-ladybird"
+mode = "0755"
+
+# BSD licenses: the full text ships with the binaries.
+[[files]]
+src = "../dist/copyright"
+dst = "usr/share/doc/tetron-ladybird/copyright"
+mode = "0644"

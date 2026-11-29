@@ -125,6 +125,12 @@ pub extern "C" fn tetron_ui_cli(argc: c_int, argv: *const *const c_char) -> c_in
     use crate::bookmarks::{default_path, Bookmarks};
     let args: Vec<String> = (0..argc as isize).filter_map(|i| str_arg(unsafe { *argv.offset(i) })).collect();
     let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
+    // --version: also the package smoke test, since it loads every library
+    // the program links and exits before any terminal or engine setup.
+    if args.iter().any(|a| a == "--version" || a == "-V") {
+        println!("tetron-ladybird {}", env!("CARGO_PKG_VERSION"));
+        return 0;
+    }
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
             "Usage: tetron-ladybird [URL] [options]\n\n\
@@ -133,6 +139,7 @@ pub extern "C" fn tetron_ui_cli(argc: c_int, argv: *const *const c_char) -> c_in
              --no-cell-fonts            keep the pages' own fonts (text then fits the cells less well)\n  \
              --import-bookmarks FILE    add the bookmarks of a bookmarks.html (any browser's export)\n  \
              --export-bookmarks FILE    write the bookmarks as bookmarks.html\n  \
+             -V, --version              print the version\n  \
              -h, --help                 this help\n\n\
              Keys: Ctrl+L address, Ctrl+T new tab, Ctrl+W close tab, Ctrl+PageUp/PageDown tabs,\n\
              Ctrl+D bookmark, Alt+Left/Right back/forward, Ctrl+R reload, Ctrl+Q quit.\n\
