@@ -1,0 +1,19 @@
+# tetron-ladybird
+
+A web browser for the terminal, built on the [Ladybird](https://github.com/LadybirdBrowser/ladybird) engine. Part of TetronOS, beside [tetron-browser](https://github.com/tetronos/tetron-browser) (Chromium based).
+
+Status: early work, not usable yet. Design: [docs/DESIGN_tetron-ladybird_terminal_browser_architecture.md](docs/DESIGN_tetron-ladybird_terminal_browser_architecture.md).
+
+tetron-ladybird is not an official Ladybird product; it is a separate program built on the Ladybird engine.
+
+## Build
+
+Needs Docker. The Ladybird release used is named in `ladybird.tag`.
+
+```sh
+scripts/ladybird-build.sh      # fetch, build and install Ladybird to build/ladybird-prefix (long, first time)
+```
+
+## License
+
+BSD-3-Clause, see [license.md](license.md). Code in `ui/` started from tetron-browser, which continues Carbonyl by Fathy Boundjadj. Ladybird is BSD-2-Clause.

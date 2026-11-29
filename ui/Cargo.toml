@@ -1,0 +1,25 @@
+# Terminal layer of tetron-ladybird: draws frames and text in the terminal, reads
+# mouse and keyboard, and runs the browser UI (tabs, menu, bookmarks, downloads).
+# Copied from tetron-browser (Carbonyl) at v0.15.5 and changed freely from there.
+# Built as a static library and linked into the C++ frontend in ../frontend.
+# Starting point only: being reshaped to the engine-neutral message ABI in
+# docs/DESIGN_tetron-ladybird_terminal_browser_architecture.md.
+[package]
+name = "tetron-term"
+version = "0.15.0"
+edition = "2021"
+license = "BSD-3-Clause"
+
+[dependencies]
+libc = "0.2"
+unicode-width = "0.1.10"
+unicode-segmentation = "1.10.0"
+chrono = "0.4.23"
+
+[lib]
+name = "tetron_term"
+path = "src/lib.rs"
+crate-type = ["staticlib"]
+
+[profile.release]
+panic = "abort"
