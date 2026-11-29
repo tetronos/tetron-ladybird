@@ -164,6 +164,7 @@ impl Screen {
         // Run, end column, row and glyph x of the last placed character.
         let mut last: Option<(u32, u32, u32, i32)> = None;
         let mut placed = Vec::with_capacity(text.len());
+        let mut placed_spaces = Vec::new();
         let luma = |c: Color| (c.r as i32 * 299 + c.g as i32 * 587 + c.b as i32 * 114) / 1000;
 
         // Ink per run: the luma range over the cells under all of a run's
@@ -171,8 +172,12 @@ impl Screen {
         // evenly over a cell; a word or line always shows some contrast
         // unless it is covered.
         let mut run_luma: std::collections::HashMap<u32, (i32, i32)> = std::collections::HashMap::new();
+        // Background per run: the sampled color most unlike the text color
+        // over all of the run's cells (spaces included). Per cell it would
+        // turn gray under dense letters, which leave no clean sample there.
+        let mut run_bg: std::collections::HashMap<u32, (i32, Color)> = std::collections::HashMap::new();
         for ch in text {
-            if ch.text == " " || ch.x < 0 || ch.y < 0 {
+            if ch.x < 0 || ch.y < 0 {
                 continue;
             }
             let (col, row) = (ch.x as u32 / CELL_W, (ch.y + ch.height / 2) as u32 / CELL_H);
@@ -180,6 +185,16 @@ impl Screen {
                 continue;
             }
             let (a, b, c, d) = cells[at(col, row)].quadrant;
+            let bg = run_bg.entry(ch.run).or_insert((-1, Color::new(255, 255, 255)));
+            for q in [a, b, c, d] {
+                let far = distance(q, ch.fg);
+                if far > bg.0 {
+                    *bg = (far, q);
+                }
+            }
+            if ch.text == " " {
+                continue;
+            }
             let entry = run_luma.entry(ch.run).or_insert((i32::MAX, i32::MIN));
             for q in [a, b, c, d] {
                 let l = luma(q);
@@ -226,6 +241,11 @@ impl Screen {
                 taken[(row * self.cols + c) as usize] = true;
             }
             if ch.text == " " {
+                // The gap between two words of a visible run: clear it.
+                if run_luma.get(&ch.run).map_or(false, |(lo, hi)| hi - lo > INK_THRESHOLD) {
+                    let bg = ch.bg.unwrap_or_else(|| run_bg.get(&ch.run).map_or(Color::new(255, 255, 255), |(_, c)| *c));
+                    placed_spaces.push((col, row, bg));
+                }
                 continue;
             }
 
@@ -234,19 +254,7 @@ impl Screen {
             if !run_luma.get(&ch.run).map_or(false, |(lo, hi)| hi - lo > INK_THRESHOLD) {
                 continue;
             }
-            let mut lightest = (0i32, Color::new(255, 255, 255));
-            for r in first_row..=last_row {
-                for c in first_col..=last_col {
-                    let (a, b, cc, d) = cells[at(c, r)].quadrant;
-                    for q in [a, b, cc, d] {
-                        let far = distance(q, ch.fg);
-                        if far > lightest.0 {
-                            lightest = (far, q);
-                        }
-                    }
-                }
-            }
-            let bg = ch.bg.unwrap_or(lightest.1);
+            let bg = ch.bg.unwrap_or_else(|| run_bg.get(&ch.run).map_or(Color::new(255, 255, 255), |(_, c)| *c));
             placed.push((ch, col, row, width, bg, first_col, last_col, first_row, last_row));
         }
 
@@ -259,6 +267,14 @@ impl Screen {
                     if cell.grapheme.is_none() {
                         cell.quadrant = (bg, bg, bg, bg);
                     }
+                }
+            }
+        }
+        for &(col, row, bg) in &placed_spaces {
+            if col < self.cols {
+                let cell = &mut cells[at(col, row)];
+                if cell.grapheme.is_none() {
+                    cell.quadrant = (bg, bg, bg, bg);
                 }
             }
         }

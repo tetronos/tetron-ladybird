@@ -3,6 +3,7 @@
  */
 
 #include <AK/HashFunctions.h>
+#include <AK/StringHash.h>
 #include <AK/StringBuilder.h>
 #include <AK/Utf8View.h>
 #include <LibCore/EventLoop.h>
@@ -15,6 +16,19 @@
 #include <LibWebView/URL.h>
 
 #include "TetronView.h"
+
+#include <time.h>
+
+// TETRON_TRACE=1: timing of input, frames and text, to the log.
+static void trace(StringView what)
+{
+    static bool on = getenv("TETRON_TRACE");
+    if (!on)
+        return;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    warnln("trace {}.{:03} {}", ts.tv_sec % 1000, ts.tv_nsec / 1000000, what);
+}
 
 namespace Tetron {
 
@@ -39,6 +53,8 @@ NonnullOwnPtr<TetronView> TetronView::create(Core::AnonymousBuffer theme, tetron
     view->initialize_tab(Web::HTML::VisibilityState::Visible);
     // Frames must be in CPU memory: the UI samples their pixels.
     view->set_presents_from_cpu_memory(true);
+    // 30 frames per second is plenty for a terminal and halves the work.
+    view->set_display_metadata({}, 30, false);
     return view;
 }
 
@@ -63,8 +79,15 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
     };
     on_accessibility_tree_received = [this](u64 sequence, Vector<WebView::AccessibilityNodeData> nodes) {
         m_whole_tree_pending = false;
+        trace(MUST(String::formatted("tree received, {} nodes", nodes.size())));
         m_tree.update_tree(move(nodes), sequence);
+        // The frame that was waiting for this text goes out with it.
+        m_tree_in_flight = false;
+        m_frame_timeout->stop();
+        deliver_frame();
         send_text();
+        if (m_newest_frame.has_value())
+            request_text_for_frame();
     };
     on_accessibility_tree_changed = [this](u64 base_sequence, u64 sequence, WebView::AccessibilityTreeDelta delta) {
         if (m_whole_tree_pending)
@@ -78,8 +101,14 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
         send_text();
     };
     m_text_request_timer = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(150), [this] {
+        trace("tree request"sv);
         m_whole_tree_pending = true;
         request_accessibility_tree();
+    });
+    // A frame does not wait for its text longer than this.
+    m_frame_timeout = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(200), [this] {
+        trace("frame timeout"sv);
+        deliver_frame();
     });
     on_link_hover = [this](URL::URL const& url) {
         tetron_ui_hovered_link(m_ui, 0, url.serialize().to_byte_string().characters());
@@ -291,7 +320,7 @@ void TetronView::send_text()
 void TetronView::did_accept_presented_backing_store(i32, Gfx::IntRect)
 {
     // Several presentations can arrive before the event loop is idle again:
-    // send the latest one once.
+    // take the latest one once.
     if (m_frame_scheduled)
         return;
     m_frame_scheduled = true;
@@ -300,8 +329,6 @@ void TetronView::did_accept_presented_backing_store(i32, Gfx::IntRect)
             return;
         weak_this->m_frame_scheduled = false;
         weak_this->send_frame();
-        // A new frame can show the page scrolled or changed: refresh its text.
-        weak_this->schedule_text_request();
     });
 }
 
@@ -312,7 +339,7 @@ void TetronView::send_frame()
     // the Compositor reads back for us.
     if (auto frame = backing_stores().displayed_frame(); frame.has_value() && frame->shared_image_buffer) {
         if (auto bitmap = frame->shared_image_buffer->bitmap_if_present()) {
-            send_bitmap(*bitmap);
+            take_bitmap(*bitmap);
             return;
         }
     }
@@ -331,33 +358,63 @@ void TetronView::request_snapshot()
             return;
         weak_this->m_snapshot_in_flight = false;
         if (snapshot.has_value() && snapshot->is_valid())
-            weak_this->send_bitmap(*snapshot->bitmap());
+            weak_this->take_bitmap(*snapshot->bitmap());
         if (exchange(weak_this->m_snapshot_wanted, false))
             weak_this->request_snapshot();
     });
 }
 
-void TetronView::send_bitmap(Gfx::Bitmap const& bitmap)
+// A frame from Ladybird: copied as packed BGRA, dropped if its pixels did
+// not change (the Compositor presents at the frame rate even when idle),
+// else held until its text arrives.
+void TetronView::take_bitmap(Gfx::Bitmap const& bitmap)
 {
-    // The UI reads BGRA; convert an RGBA frame.
-    if (bitmap.format() == Gfx::BitmapFormat::RGBA8888) {
-        auto size = bitmap.size();
-        Vector<u8> pixels;
-        pixels.resize(size.width() * size.height() * 4);
-        for (int y = 0; y < size.height(); ++y) {
-            auto const* row = reinterpret_cast<u8 const*>(bitmap.scanline(y));
-            for (int x = 0; x < size.width(); ++x) {
-                auto* out = &pixels[(y * size.width() + x) * 4];
-                out[0] = row[x * 4 + 2];
-                out[1] = row[x * 4 + 1];
-                out[2] = row[x * 4 + 0];
-                out[3] = row[x * 4 + 3];
-            }
+    auto size = bitmap.size();
+    Frame frame { {}, size.width(), size.height() };
+    frame.bgra.resize(size.width() * size.height() * 4);
+    bool rgba = bitmap.format() == Gfx::BitmapFormat::RGBA8888;
+    for (int y = 0; y < size.height(); ++y) {
+        auto const* row = reinterpret_cast<u8 const*>(bitmap.scanline(y));
+        auto* out = &frame.bgra[y * size.width() * 4];
+        if (!rgba) {
+            memcpy(out, row, size.width() * 4);
+            continue;
         }
-        tetron_ui_frame(m_ui, 0, pixels.data(), size.width(), size.height(), size.width() * 4);
-        return;
+        for (int x = 0; x < size.width(); ++x) {
+            out[x * 4 + 0] = row[x * 4 + 2];
+            out[x * 4 + 1] = row[x * 4 + 1];
+            out[x * 4 + 2] = row[x * 4 + 0];
+            out[x * 4 + 3] = row[x * 4 + 3];
+        }
     }
-    tetron_ui_frame(m_ui, 0, reinterpret_cast<u8 const*>(bitmap.scanline(0)), bitmap.width(), bitmap.height(), bitmap.pitch());
+    auto hash = string_hash(reinterpret_cast<char const*>(frame.bgra.data()), frame.bgra.size(), size.width());
+    if (hash == m_last_frame_hash)
+        return;
+    m_last_frame_hash = hash;
+    trace("frame changed"sv);
+    m_newest_frame = move(frame);
+    request_text_for_frame();
+}
+
+// Ask for the text of the newest frame, one request at a time.
+void TetronView::request_text_for_frame()
+{
+    if (m_tree_in_flight || !m_newest_frame.has_value())
+        return;
+    m_waiting_frame = m_newest_frame.release_value();
+    m_tree_in_flight = true;
+    m_whole_tree_pending = true;
+    trace("tree request (frame)"sv);
+    request_accessibility_tree();
+    m_frame_timeout->start();
+}
+
+void TetronView::deliver_frame()
+{
+    if (!m_waiting_frame.has_value())
+        return;
+    auto frame = m_waiting_frame.release_value();
+    tetron_ui_frame(m_ui, 0, frame.bgra.data(), frame.width, frame.height, frame.width * 4);
 }
 
 void TetronView::apply_viewport()
@@ -493,6 +550,7 @@ void TetronView::handle_message(tetron_msg const& msg)
         mouse(Web::MouseEvent::Type::MouseMove, MouseButton::None, button(msg.a));
         break;
     case TETRON_MSG_WHEEL: {
+        trace("wheel"sv);
         Web::MouseEvent event {};
         event.type = Web::MouseEvent::Type::MouseWheel;
         event.position = position.to_type<Web::DevicePixels>();

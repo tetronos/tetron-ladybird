@@ -43,8 +43,11 @@ impl Painter {
         self.true_color = true_color
     }
 
+    /// Start a frame. Mode 2026 (synchronized output) makes terminals that
+    /// support it show the frame only when it is complete, so a scroll that
+    /// rewrites every cell does not tear; other terminals ignore it.
     pub fn begin(&mut self) -> io::Result<()> {
-        write!(self.buffer, "\x1b[?25l\x1b[?12l")
+        write!(self.buffer, "\x1b[?2026h\x1b[?25l\x1b[?12l")
     }
 
     /// Forget what the terminal shows, so the next paint sets colors and the
@@ -67,6 +70,7 @@ impl Painter {
             )?;
         }
 
+        write!(self.buffer, "\x1b[?2026l")?;
         self.output.write_all(self.buffer.as_slice())?;
         self.output.flush()?;
         self.buffer.clear();

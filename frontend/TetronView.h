@@ -30,8 +30,10 @@ private:
     virtual void did_accept_presented_backing_store(i32 bitmap_id, Gfx::IntRect damage_rect) override;
 
     void send_frame();
-    void send_bitmap(Gfx::Bitmap const&);
+    void take_bitmap(Gfx::Bitmap const&);
     void request_snapshot();
+    void request_text_for_frame();
+    void deliver_frame();
     void send_page_state();
     void apply_cell_fonts();
     void apply_viewport();
@@ -53,6 +55,20 @@ private:
     WebView::AccessibilityTreeManager m_tree;
     bool m_whole_tree_pending { false };
     RefPtr<Core::Timer> m_text_request_timer;
+
+    // Frames and text go to the UI together, so text never sits over pixels
+    // of another scroll position: a frame whose pixels changed waits here
+    // until the text tree asked for after it arrives (or a timeout).
+    struct Frame {
+        Vector<u8> bgra;
+        int width { 0 };
+        int height { 0 };
+    };
+    Optional<Frame> m_newest_frame;   // changed, text not asked for yet
+    Optional<Frame> m_waiting_frame;  // text asked for, sent with the answer
+    u32 m_last_frame_hash { 0 };
+    bool m_tree_in_flight { false };
+    RefPtr<Core::Timer> m_frame_timeout;
 };
 
 }
