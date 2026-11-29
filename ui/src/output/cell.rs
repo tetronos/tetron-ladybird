@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::gfx::{Color, Point};
 
@@ -16,7 +16,7 @@ pub struct Grapheme {
 pub struct Cell {
     pub cursor: Point<u32>,
     /// Text grapheme if any
-    pub grapheme: Option<Rc<Grapheme>>,
+    pub grapheme: Option<Arc<Grapheme>>,
     pub quadrant: (Color, Color, Color, Color),
 }
 

@@ -19,7 +19,7 @@ chrono = "0.4.23"
 [lib]
 name = "tetron_term"
 path = "src/lib.rs"
-crate-type = ["staticlib"]
+crate-type = ["staticlib", "rlib"]
 
 [profile.release]
 panic = "abort"

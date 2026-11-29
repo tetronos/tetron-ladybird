@@ -1,12 +1,12 @@
-pub mod browser;
-pub mod cli;
+//! tetron-ladybird terminal UI: everything that touches the terminal, nothing
+//! that touches the browser engine. The engine adapter (../frontend) drives it
+//! through the C ABI in `abi` (tetron_ui.h).
+pub mod abi;
+pub mod app;
 pub mod gfx;
-pub mod bookmarks;
-pub mod download;
-pub mod home;
 pub mod input;
 pub mod output;
-pub mod page_title;
-pub mod ui;
+pub mod screen;
+pub mod term;
 
 mod utils;

@@ -1,0 +1,121 @@
+/*
+ * tetron_ui.h: the contract between the terminal UI (Rust, ui/) and the engine
+ * adapter (C++, frontend/).
+ *
+ * Why a message ABI: the UI knows nothing about Ladybird and the adapter knows
+ * nothing about terminals. Ladybird API changes stay in frontend/, terminal work
+ * stays in ui/, and the UI can be driven by a test harness without an engine.
+ *
+ * Threads: every tetron_ui_* call below is made by the engine on its main
+ * thread. The UI runs its own input and render threads. When the UI has
+ * messages for the engine it writes one byte to the wake fd given to
+ * tetron_ui_start(); the engine then calls tetron_ui_poll() until it returns 0.
+ *
+ * Coordinates: all positions sent to the engine are in page device pixels
+ * (0,0 = top-left of the page area), the same units as the frames the engine
+ * sends. The UI picks the page size and device pixel ratio
+ * (tetron_ui_viewport) so the page lays out as if each terminal cell were the
+ * size of a real terminal cell, then renders it small enough to sample.
+ *
+ * Copyright (c) 2026, the tetron-ladybird developers. BSD-3-Clause.
+ */
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct tetron_ui tetron_ui;
+
+/* Message kinds, UI to engine. */
+enum tetron_msg_kind {
+    TETRON_MSG_QUIT = 1,       /* leave the browser */
+    TETRON_MSG_NAVIGATE = 2,   /* text = URL or search words, tab */
+    TETRON_MSG_HISTORY = 3,    /* a = delta (-1 back, +1 forward), tab */
+    TETRON_MSG_RELOAD = 4,     /* tab */
+    TETRON_MSG_STOP = 5,       /* tab */
+    TETRON_MSG_KEY = 6,        /* a = Unicode code point or 0, b = tetron_key, modifiers, tab */
+    TETRON_MSG_MOUSE_DOWN = 7, /* x, y, a = tetron_button, modifiers, tab */
+    TETRON_MSG_MOUSE_UP = 8,   /* x, y, a = tetron_button, modifiers, tab */
+    TETRON_MSG_MOUSE_MOVE = 9, /* x, y, modifiers, tab */
+    TETRON_MSG_WHEEL = 10,     /* x, y, a = delta x, b = delta y (device pixels), modifiers, tab */
+    TETRON_MSG_PASTE = 11,     /* text, tab */
+    TETRON_MSG_RESIZE = 12,    /* the viewport changed: read it with tetron_ui_viewport() */
+    TETRON_MSG_ZOOM = 13,      /* a = zoom in percent, tab */
+};
+
+/* Non-character keys. A typed character has key TETRON_KEY_NONE and its code point in a. */
+enum tetron_key {
+    TETRON_KEY_NONE = 0,
+    TETRON_KEY_UP,
+    TETRON_KEY_DOWN,
+    TETRON_KEY_LEFT,
+    TETRON_KEY_RIGHT,
+    TETRON_KEY_BACKSPACE,
+    TETRON_KEY_ENTER,
+    TETRON_KEY_TAB,
+    TETRON_KEY_ESCAPE,
+    TETRON_KEY_DELETE,
+    TETRON_KEY_HOME,
+    TETRON_KEY_END,
+    TETRON_KEY_PAGE_UP,
+    TETRON_KEY_PAGE_DOWN,
+};
+
+enum tetron_button {
+    TETRON_BUTTON_LEFT = 1,
+    TETRON_BUTTON_RIGHT = 2,
+    TETRON_BUTTON_MIDDLE = 4,
+};
+
+enum tetron_modifier {
+    TETRON_MOD_SHIFT = 1,
+    TETRON_MOD_ALT = 2,
+    TETRON_MOD_CTRL = 4,
+    TETRON_MOD_SUPER = 8,
+};
+
+typedef struct {
+    uint32_t kind;      /* tetron_msg_kind */
+    uint32_t tab;       /* tab id, 0 = current tab */
+    int32_t x, y;       /* position, page device pixels */
+    int32_t a, b;       /* kind specific */
+    uint32_t modifiers; /* tetron_modifier bits */
+    const char* text;   /* UTF-8, NUL terminated, valid until the next tetron_ui_poll() */
+} tetron_msg;
+
+/* Takes over the terminal on terminal_fd (raw mode, mouse reporting, alternate
+ * screen) and starts the UI threads. wake_fd: write end of a pipe the engine
+ * watches. argc/argv: the program arguments, for UI options. NULL on failure. */
+tetron_ui* tetron_ui_start(int terminal_fd, int wake_fd, int argc, char const* const* argv);
+
+/* Restores the terminal and stops the UI threads. */
+void tetron_ui_stop(tetron_ui*);
+
+/* Next message for the engine into *out. 1 if there was one, 0 if none. */
+int tetron_ui_poll(tetron_ui*, tetron_msg* out);
+
+/* The page size in device pixels and the device pixel ratio to lay it out with. */
+void tetron_ui_viewport(tetron_ui*, uint32_t* width, uint32_t* height, double* device_pixel_ratio);
+
+/* The URL to open first (command line or start page). Valid until tetron_ui_stop(). */
+char const* tetron_ui_start_url(tetron_ui*);
+
+/* A new frame of a tab: BGRA8888 rows of stride bytes. The UI copies what it needs. */
+void tetron_ui_frame(tetron_ui*, uint32_t tab, uint8_t const* bgra, uint32_t width, uint32_t height, uint32_t stride);
+
+/* What the status and tab lines show for a tab. Strings are copied. */
+void tetron_ui_page_state(tetron_ui*, uint32_t tab, char const* url, char const* title, bool loading, bool can_go_back, bool can_go_forward);
+
+/* The link under the mouse, or NULL when none. */
+void tetron_ui_hovered_link(tetron_ui*, uint32_t tab, char const* url);
+
+/* A short message for the status line (errors, downloads, dialogs for now). */
+void tetron_ui_notice(tetron_ui*, char const* text);
+
+#ifdef __cplusplus
+}
+#endif

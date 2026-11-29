@@ -51,7 +51,7 @@ tetron-wm is mouse driven as well as keyboard driven, so every function must be 
 - Downloads to `~/Downloads` (configurable) with progress in the status line; `magnet:` and `.torrent` to the default app (`xdg-open`, TetronOS default is torrentTUI).
 - Dialogs and permission prompts in the status line.
 - Session restore and history from the Ladybird profile.
-- Start page and bookmarks from the shared `bookmarks.html` used by tetron-wm Start Page.
+- Bookmarks are required, with our own implementation (not tetron-browser's): add, open, organize from the mouse and keys, a bookmarks page as start page. Import and export of Netscape `bookmarks.html` keeps them usable with tetron-wm Start Page and other browsers.
 - Light theme by default (as tetron-browser), dark on request.
 
 ### 2.4 Screen layout
@@ -111,5 +111,5 @@ Each iteration ends with the test set: Wikipedia, GitHub, DuckDuckGo, a news sit
 ## 5. Decisions (USER, 2026-11-28)
 
 - Code split: Rust UI plus thin C++ adapter over Ladybird.
-- Input: mouse driven first (tetron-wm emphasis), with tetron-browser's right-click functions and bookmarks required; keyboard vim-like (`f` hints, `/` find, `H`/`L` history, `J`/`K` tabs) plus tetron-browser keys where they do not clash.
+- Input: mouse driven first (tetron-wm emphasis), with tetron-browser's right-click functions required, and bookmarks required (own implementation, USER 2026-11-28); keyboard vim-like (`f` hints, `/` find, `H`/`L` history, `J`/`K` tabs) plus tetron-browser keys where they do not clash.
 - Output: cells mode first; Kitty pixels and text mode in a later iteration.

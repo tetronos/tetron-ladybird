@@ -11,13 +11,21 @@ preset=${1:-Release}
 "$root/scripts/ladybird-fetch.sh"
 exec "$root/scripts/docker-shell.sh" sh -euc "
     cd ladybird
+    bdir=Build/\$(echo $preset | tr A-Z a-z)
+    # Seed the CMake cache before ladybird.py reads it to pick vcpkg features:
+    # LADYBIRD_BUILD_QT builds Qt 6.10 with vcpkg (Ubuntu 24.04 has 6.4, too old;
+    # Ladybird needs Qt even though tetron-ladybird does not use its Qt UI, because
+    # the helper services build under the same option). ENABLE_INSTALL_HEADERS
+    # installs headers and LagomConfig.cmake for our out-of-tree frontend.
+    mkdir -p \$bdir
+    touch \$bdir/CMakeCache.txt
+    for opt in LADYBIRD_BUILD_QT ENABLE_INSTALL_HEADERS; do
+        sed -i \"/^\$opt:/d\" \$bdir/CMakeCache.txt
+        echo \"\$opt:BOOL=ON\" >> \$bdir/CMakeCache.txt
+    done
     # ladybird.py bootstraps vcpkg, builds third-party dependencies and configures
     # the preset build directory (Build/release), then builds everything.
     python3 Meta/ladybird.py build --preset $preset
-    # Turn on header installation for out-of-tree consumers, rebuild what changed,
-    # and install libraries, helper processes, resources, headers and LagomConfig.cmake.
-    bdir=Build/\$(echo $preset | tr A-Z a-z)
-    cmake -S . -B \$bdir -DENABLE_INSTALL_HEADERS=ON
-    cmake --build \$bdir
+    # Install libraries, helper processes, resources, headers and LagomConfig.cmake.
     cmake --install \$bdir --prefix /src/build/ladybird-prefix
 "

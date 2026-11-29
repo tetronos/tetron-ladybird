@@ -1,18 +1,11 @@
-// mod kd_tree;
-// mod quantizer;
+// Low-level terminal drawing kept from tetron-browser (Carbonyl): a cell holds
+// either a text grapheme or four sampled page colors that `quad` turns into a
+// Unicode quadrant block; `painter` writes changed cells as escape sequences.
 mod cell;
-mod frame_sync;
 mod painter;
 mod quad;
-mod render_thread;
-mod renderer;
-mod window;
 mod xterm;
 
 pub use cell::*;
-pub use frame_sync::*;
 pub use painter::*;
 pub use quad::*;
-pub use render_thread::*;
-pub use renderer::*;
-pub use window::*;

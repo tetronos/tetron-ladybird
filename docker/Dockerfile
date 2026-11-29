@@ -18,6 +18,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         qt6-positioning-dev qt6-tools-dev-tools qt6-wayland tar unzip wget zip \
     && rm -rf /var/lib/apt/lists/*
 
+# Development files that vcpkg's Qt 6.10 build needs on Linux (LADYBIRD_BUILD_QT,
+# see scripts/ladybird-build.sh): X11, xcb, xkbcommon, EGL, fontconfig.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        '^libxcb.*-dev' libegl1-mesa-dev libfontconfig1-dev libfreetype-dev \
+        libglu1-mesa-dev libltdl-dev libx11-dev libx11-xcb-dev libxext-dev libxft-dev \
+        libxi-dev libxkbcommon-dev libxkbcommon-x11-dev libxrender-dev bison flex gperf \
+    && rm -rf /var/lib/apt/lists/*
+
 # CMake >= 3.30 from Kitware, because noble has 3.28 and the Ladybird presets need 3.30.
 RUN wget -qO- https://apt.kitware.com/keys/kitware-archive-latest.asc | gpg --dearmor > /usr/share/keyrings/kitware.gpg \
     && echo "deb [signed-by=/usr/share/keyrings/kitware.gpg] https://apt.kitware.com/ubuntu/ noble main" > /etc/apt/sources.list.d/kitware.list \

@@ -1,11 +1,14 @@
-use std::io::{self, Stdout, Write};
+use std::fs::File;
+use std::io::{self, Write};
 
 use crate::gfx::{Color, Point};
 
 use super::{binarize_quandrant, Cell};
 
 pub struct Painter {
-    output: Stdout,
+    // The terminal (a duplicate of its fd): stdout itself goes to the log file,
+    // so helper processes can never draw over the page.
+    output: File,
     buffer: Vec<u8>,
     cursor: Option<Point<u32>>,
     true_color: bool,
@@ -16,11 +19,11 @@ pub struct Painter {
 }
 
 impl Painter {
-    pub fn new() -> Painter {
+    pub fn new(output: File) -> Painter {
         Painter {
             buffer: Vec::new(),
             cursor: None,
-            output: io::stdout(),
+            output,
             background: None,
             foreground: None,
             background_code: None,
@@ -44,6 +47,16 @@ impl Painter {
         write!(self.buffer, "\x1b[?25l\x1b[?12l")
     }
 
+    /// Forget what the terminal shows, so the next paint sets colors and the
+    /// cursor position again (after a resize or another program drew).
+    pub fn reset(&mut self) {
+        self.cursor = None;
+        self.background = None;
+        self.foreground = None;
+        self.background_code = None;
+        self.foreground_code = None;
+    }
+
     pub fn end(&mut self, cursor: Option<Point>) -> io::Result<()> {
         if let Some(cursor) = cursor {
             write!(
@@ -54,7 +67,7 @@ impl Painter {
             )?;
         }
 
-        self.output.write(self.buffer.as_slice())?;
+        self.output.write_all(self.buffer.as_slice())?;
         self.output.flush()?;
         self.buffer.clear();
         self.cursor = None;

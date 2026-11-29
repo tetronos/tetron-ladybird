@@ -4,6 +4,7 @@ use chrono::prelude::*;
 
 use crate::utils::try_block;
 
+#[allow(unused_macros)]
 macro_rules! debug {
     ($($args:expr),+) => {
         crate::utils::log::write(
@@ -14,6 +15,7 @@ macro_rules! debug {
         )
     };
 }
+#[allow(unused_macros)]
 macro_rules! warning {
     ($($args:expr),+) => {
         crate::utils::log::write(
@@ -35,8 +37,10 @@ macro_rules! error {
     };
 }
 
+#[allow(unused_imports)]
 pub(crate) use debug;
 pub(crate) use error;
+#[allow(unused_imports)]
 pub(crate) use warning;
 
 pub fn write(level: &str, file: &str, line: u32, message: &str) {
