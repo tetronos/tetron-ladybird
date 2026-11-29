@@ -1,6 +1,6 @@
 # DESIGN: tetron-ladybird terminal browser architecture
 
-Date: 2026-11-28. Status: draft for USER review. Engine: [Ladybird](https://github.com/LadybirdBrowser/ladybird), pinned in `ladybird.tag`.
+Date: 2026-11-28. Status: accepted by USER 2026-11-28 (decisions in section 5). Engine: [Ladybird](https://github.com/LadybirdBrowser/ladybird), pinned in `ladybird.tag`.
 
 tetron-ladybird is a web browser for the terminal built on Ladybird. It is a separate program from tetron-browser (Chromium/Carbonyl). It may reuse code from tetron-browser, but it is **not a port of Carbonyl**: Carbonyl had to scrape Chromium (patched text capture, single input bytes, `javascript:` URLs for clicks, scrolling and link probing, a second process to fetch tab titles). Ladybird hands a frontend structured data, so the design starts from that.
 
@@ -32,7 +32,10 @@ All through public `LibWebView` API, no engine patches (paths are in the Ladybir
 
 Detection: Kitty graphics query plus `TERM`, `COLORTERM`; config and `--mode` override (configurable default, sensible auto).
 
-### 2.2 Keyboard first, mouse fully supported
+### 2.2 Mouse driven first, full keyboard as well
+
+tetron-wm is mouse driven as well as keyboard driven, so every function must be reachable with the mouse: tabs bar (click to switch, middle-click to close, click + for a new tab), back, forward, reload, home and bookmark buttons on the tab line, click the URL to edit it, right-click menu everywhere, wheel scrolling, drag to select text. The right-click functions and bookmarks of tetron-browser are required from the first usable release. Keyboard as a second path:
+
 
 - **Link hints**: press `f`, every link, button and field on screen gets a short label (from the accessibility tree), type the label to follow or focus it. `F` opens in a new background tab.
 - Tab and Shift-Tab move focus; Enter activates; typing goes to the focused field.
@@ -53,7 +56,7 @@ Detection: Kitty graphics query plus `TERM`, `COLORTERM`; config and `--mode` ov
 
 ### 2.4 Screen layout
 
-One top line: tabs. One bottom line: URL, loading, link under the mouse, hints, prompts and messages. Everything else is the page. Both lines can be hidden (configurable).
+One top line: navigation buttons (back, forward, reload, home, bookmarks), tabs, and a + for a new tab, all clickable. One bottom line: URL, loading, link under the mouse, hints, prompts and messages. Everything else is the page. Both lines can be hidden (configurable).
 
 ## 3. Software design
 
@@ -99,14 +102,14 @@ Why this split:
 1. **Engine baseline**: Ladybird built and installed in the container; `ladybird --headless=terminal` checked in Ghostty; screenshots of the test sites.
 2. **First light**: `tetron-ladybird URL`, one tab, cells mode pixels only, keyboard and mouse, URL prompt, status line. Run in tetron-wm and Ghostty.
 3. **Text**: page text as characters from the accessibility tree, in sync with pixels.
-4. **Browse**: tabs, context menu, link hints, find, downloads, external apps, dialogs, session restore.
+4. **Browse**: tabs bar and navigation buttons (mouse), right-click menu (open in new tab, copy link, save link, save image, open in default app), bookmarks and start page, link hints, find, downloads, external apps, dialogs, session restore.
 5. **Modes**: pixels (Kitty) and text modes, auto detection.
 6. **Ship**: package, apt, update automation, readme and site.
 
 Each iteration ends with the test set: Wikipedia, GitHub, DuckDuckGo, a news site, YouTube, a Cloudflare page, a login form, a download, a magnet link, web fonts, a long page.
 
-## 5. Open questions for USER
+## 5. Decisions (USER, 2026-11-28)
 
-- Rust UI plus thin C++ adapter (recommended above), or everything in C++ in Ladybird's style (one language, can copy upstream `TerminalWebView` code, but the UI becomes tied to Ladybird's internal libraries)?
-- Default keys: tetron-browser's current keys, or vim-like (`f` hints, `/` find, `H`/`L` history, `J`/`K` tabs) with the tetron-browser keys kept where they do not clash?
-- Text mode in the first release, or after pixels and cells are solid?
+- Code split: Rust UI plus thin C++ adapter over Ladybird.
+- Input: mouse driven first (tetron-wm emphasis), with tetron-browser's right-click functions and bookmarks required; keyboard vim-like (`f` hints, `/` find, `H`/`L` history, `J`/`K` tabs) plus tetron-browser keys where they do not clash.
+- Output: cells mode first; Kitty pixels and text mode in a later iteration.
