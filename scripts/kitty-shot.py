@@ -17,6 +17,7 @@ Run with: uv run -q --with pillow python3 scripts/kitty-shot.py ...
 import base64
 import fcntl
 import importlib.util
+import io
 import os
 import pty
 import re
@@ -135,9 +136,12 @@ class Emu:
         data = base64.b64decode(payload)
         if keys.get("o") == "z":
             data = zlib.decompress(data)
-        w, h = int(keys["s"]), int(keys["v"])
-        i = int(keys["i"])
-        self.images[i] = Image.frombytes("RGB" if keys.get("f") == "24" else "RGBA", (w, h), data)
+        i = int(keys.get("i", 0))
+        if keys.get("f") == "100":
+            self.images[i] = Image.open(io.BytesIO(data)).convert("RGB")
+        else:
+            w, h = int(keys["s"]), int(keys["v"])
+            self.images[i] = Image.frombytes("RGB" if keys.get("f") == "24" else "RGBA", (w, h), data)
         if keys.get("a") == "T":
             self.placed[i] = (self.x, self.y, int(keys["c"]), int(keys["r"]))
 

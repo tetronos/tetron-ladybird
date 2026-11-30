@@ -880,7 +880,7 @@ mod tests {
 
     #[test]
     fn kitty_scale_keeps_the_layout() {
-        // 7 x 14 pixel cells (VTium on the ThinkpadP1): scale 4 (14 / 4 rounded).
+        // 7 x 14 pixel cells (VTium at its default text size): scale 4 (14 / 4 rounded).
         let mut app = App::new(TermSize { cols: 100, rows: 30, width_px: 700, height_px: 420 }, "https://example.org/");
         let (_, _, cells_ratio) = app.viewport();
         app.set_graphics(Graphics::Kitty, 4, true);
