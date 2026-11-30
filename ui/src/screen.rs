@@ -80,6 +80,8 @@ pub struct Screen {
     images: Images,
     /// Kitty commands for the next present.
     graphics: Vec<u8>,
+    /// The terminal's cell in its pixels (0 = unknown).
+    term_cell: (u32, u32),
 }
 
 impl Screen {
@@ -93,6 +95,7 @@ impl Screen {
             out,
             images: Images::default(),
             graphics: Vec::new(),
+            term_cell: (0, 0),
         })
     }
 
@@ -116,6 +119,11 @@ impl Screen {
         self.scale = scale.max(1);
     }
 
+    /// The terminal's cell in its own pixels; pictures are sent at that size.
+    pub fn set_term_cell(&mut self, w: u32, h: u32) {
+        self.term_cell = (w, h);
+    }
+
     /// Frame pixels per cell.
     pub fn cell_px(&self) -> (u32, u32) {
         (CELL_W * self.scale, CELL_H * self.scale)
@@ -125,7 +133,8 @@ impl Screen {
     /// except where a block in `covers` is; sent with the next present.
     pub fn draw_pictures(&mut self, frame: &Frame, media: &[MediaRect], top: u32, rows: u32, covers: &[CellRect]) {
         let (cell_w, cell_h) = self.cell_px();
-        let area = Area { top, rows: rows.min(self.rows.saturating_sub(top)), cols: self.cols, cell_w, cell_h };
+        let (out_w, out_h) = self.term_cell;
+        let area = Area { top, rows: rows.min(self.rows.saturating_sub(top)), cols: self.cols, cell_w, cell_h, out_w, out_h };
         self.images.update(&mut self.graphics, frame, media, &area, covers);
     }
 

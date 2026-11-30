@@ -700,6 +700,8 @@ impl App {
         if screen.scale() != self.scale() {
             screen.set_scale(self.scale());
         }
+        let (term_w, term_h) = self.size.cell_px();
+        screen.set_term_cell(term_w.round() as u32, term_h.round() as u32);
         let cols = self.size.cols;
         let mut cells = screen.blank(Color::new(255, 255, 255));
 

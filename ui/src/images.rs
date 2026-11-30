@@ -54,6 +54,48 @@ pub struct Area {
     pub cols: u32,
     pub cell_w: u32,
     pub cell_h: u32,
+    /// The terminal's cell in its own pixels (0 = unknown): pictures are sent
+    /// at exactly this size, so the terminal draws them without scaling.
+    pub out_w: u32,
+    pub out_h: u32,
+}
+
+impl Area {
+    /// Pixel size a picture over `at` is sent at.
+    fn sent_size(&self, at: CellRect, w: u32, h: u32) -> (u32, u32) {
+        if self.out_w == 0 || self.out_h == 0 {
+            return (w, h);
+        }
+        (at.2 * self.out_w, at.3 * self.out_h)
+    }
+}
+
+/// `rgb` (`w` x `h`) resized to `w2` x `h2`, nearest pixel. Keeps repeated
+/// rows and columns exact (a video painted larger than its own size has many),
+/// which zlib packs far better than blended ones, and costs a copy.
+pub fn resample(rgb: &[u8], w: u32, h: u32, w2: u32, h2: u32) -> Vec<u8> {
+    if (w, h) == (w2, h2) || w == 0 || h == 0 || w2 == 0 || h2 == 0 {
+        return rgb.to_vec();
+    }
+    let (w, w2) = (w as usize, w2 as usize);
+    let xs: Vec<usize> = (0..w2).map(|x| ((2 * x + 1) * w / (2 * w2)).min(w - 1) * 3).collect();
+    let mut out = Vec::with_capacity(w2 * h2 as usize * 3);
+    let mut last: Option<usize> = None;
+    for y in 0..h2 as usize {
+        let sy = ((2 * y + 1) * h as usize / (2 * h2 as usize)).min(h as usize - 1);
+        if last == Some(sy) {
+            // Same source row: copy the row just made.
+            let start = out.len() - w2 * 3;
+            out.extend_from_within(start..start + w2 * 3);
+            continue;
+        }
+        last = Some(sy);
+        let row = &rgb[sy * w * 3..(sy + 1) * w * 3];
+        for &x in &xs {
+            out.extend_from_slice(&row[x..x + 3]);
+        }
+    }
+    out
 }
 
 /// At most this many pictures at once, so a page of thumbnails can not flood
@@ -105,6 +147,8 @@ struct Stats {
     placed: u32,
     bytes: usize,
     busy: Duration,
+    /// Size and resolution level of the last picture sent.
+    last: (u32, u32, u32),
 }
 
 impl Stats {
@@ -120,15 +164,18 @@ impl Stats {
             file!(),
             line!(),
             &format!(
-                "images/s: renders {:.1} sent {:.1} placed {:.1} KB {:.0} update-ms {:.0}",
+                "images/s: renders {:.1} sent {:.1} placed {:.1} KB {:.0} update-ms {:.0} last {}x{} level {}",
                 self.renders as f64 / secs,
                 self.sent as f64 / secs,
                 self.placed as f64 / secs,
                 self.bytes as f64 / 1024.0 / secs,
-                self.busy.as_secs_f64() * 1000.0 / secs
+                self.busy.as_secs_f64() * 1000.0 / secs,
+                self.last.0,
+                self.last.1,
+                self.last.2
             ),
         );
-        *self = Stats { since: Some(now), ..Default::default() };
+        *self = Stats { since: Some(now), last: self.last, ..Default::default() };
     }
 }
 
@@ -261,7 +308,10 @@ impl Images {
                     if level == 1 || now.duration_since(sent) < SHARPEN_AFTER {
                         continue;
                     }
-                    kitty::transmit(out, image, &rgb, w, h, at.0, at.1, at.2, at.3);
+                    let (w2, h2) = area.sent_size(at, w, h);
+                    let rgb = resample(&rgb, w, h, w2, h2);
+                    kitty::transmit(out, image, &rgb, w2, h2, at.0, at.1, at.2, at.3);
+                    if let Some(st) = &mut self.stats { st.last = (w2, h2, 1) }
                     self.tally(true);
                     (now, 1)
                 }
@@ -272,15 +322,21 @@ impl Images {
                 }
                 Some(_) => {
                     let Some(level) = self.change_level(now) else { continue };
-                    let (small, w2, h2) = shrink(&rgb, w, h, level);
+                    let (w1, h1) = area.sent_size(at, w, h);
+                    let rgb = resample(&rgb, w, h, w1, h1);
+                    let (small, w2, h2) = shrink(&rgb, w1, h1, level);
                     let before = out.len();
                     kitty::transmit(out, image, &small, w2, h2, at.0, at.1, at.2, at.3);
+                    if let Some(st) = &mut self.stats { st.last = (w2, h2, level) }
                     self.window.push_back((now, out.len() - before));
                     self.tally(true);
                     (now, level)
                 }
                 None => {
-                    kitty::transmit(out, image, &rgb, w, h, at.0, at.1, at.2, at.3);
+                    let (w2, h2) = area.sent_size(at, w, h);
+                    let rgb = resample(&rgb, w, h, w2, h2);
+                    kitty::transmit(out, image, &rgb, w2, h2, at.0, at.1, at.2, at.3);
+                    if let Some(st) = &mut self.stats { st.last = (w2, h2, 1) }
                     self.tally(true);
                     (now, 1)
                 }
@@ -357,7 +413,7 @@ mod tests {
     use super::*;
 
     fn area() -> Area {
-        Area { top: 2, rows: 10, cols: 20, cell_w: 4, cell_h: 8 }
+        Area { top: 2, rows: 10, cols: 20, cell_w: 4, cell_h: 8, out_w: 0, out_h: 0 }
     }
 
     fn frame(color: u8) -> Frame {
@@ -458,6 +514,37 @@ mod tests {
         out.clear();
         images.update(&mut out, &frame(1), &[rect(1, 0, 0, 16, 16)], &a, &[]);
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn resample_keeps_flat_colour_and_gives_the_asked_size() {
+        let rgb = vec![90u8; 8 * 16 * 3];
+        let down = resample(&rgb, 8, 16, 7, 14);
+        assert_eq!(down.len(), 7 * 14 * 3);
+        assert!(down.iter().all(|&v| v == 90));
+        let up = resample(&rgb, 8, 16, 11, 20);
+        assert_eq!(up.len(), 11 * 20 * 3);
+        assert!(up.iter().all(|&v| v == 90));
+        assert_eq!(resample(&rgb, 8, 16, 8, 16), rgb);
+    }
+
+    #[test]
+    fn resample_nearest_picks_source_pixels() {
+        // Black | white, 2 x 1 to 4 x 2: two of each, rows equal.
+        let rgb = [0, 0, 0, 255, 255, 255];
+        let out = resample(&rgb, 2, 1, 4, 2);
+        assert_eq!(out[0..12], [0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 255, 255]);
+        assert_eq!(out[0..12], out[12..24]);
+    }
+
+    #[test]
+    fn pictures_go_out_at_the_terminals_cell_size() {
+        let a = Area { out_w: 3, out_h: 6, ..area() };
+        let mut images = Images::default();
+        let mut out = Vec::new();
+        images.update(&mut out, &frame(1), &[rect(1, 0, 0, 16, 16)], &a, &[]);
+        // 4 x 2 cells of 4 x 8 frame pixels, sent as 4 x 2 cells of 3 x 6.
+        assert!(String::from_utf8_lossy(&out).contains("s=12,v=12"), "{:?}", String::from_utf8_lossy(&out));
     }
 
     #[test]
