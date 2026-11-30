@@ -10,6 +10,8 @@
 #include <LibGfx/Color.h>
 #include <LibGfx/Bitmap.h>
 #include <LibGfx/SharedImageBuffer.h>
+#include <LibCore/File.h>
+#include <LibWebCommon/Fetch/Infrastructure/DataURL.h>
 #include <LibWebCommon/Page/InputEvent.h>
 #include <LibWebView/HistoryStore.h>
 #include <LibWebView/Utilities.h>
@@ -538,6 +540,8 @@ void TetronView::did_request_context_menu(WebView::ContextMenuRequest request)
         link = request.navigation->url.serialize().to_byte_string();
     if (request.kind == WebView::ContextMenuKind::Image && request.navigation.has_value())
         image = request.navigation->url.serialize().to_byte_string();
+    m_menu_image_url = image;
+    m_menu_image_mime_type = request.kind == WebView::ContextMenuKind::Image ? request.image_mime_type : Optional<String> {};
     if (request.media.has_value()) {
         auto const& media = *request.media;
         if (media.media_url.has_value())
@@ -555,6 +559,56 @@ void TetronView::did_request_context_menu(WebView::ContextMenuRequest request)
     menu.selected_text = selected.is_empty() ? nullptr : selected.characters();
     menu.editable = request.is_editable;
     tetron_ui_context_menu(m_ui, m_id, &menu);
+}
+
+// Ladybird's download_url names the file after the URL's last path segment and
+// adds an extension only when given the image's type, else "download". Here an
+// image from the last context menu gets its type, and one whose URL has no name
+// (data:, blob:, a path ending in /) gets image-YYYYMMDD-HHMMSS.
+void TetronView::save_to_downloads(URL::URL const& url)
+{
+    auto name = url.has_an_opaque_path() ? ByteString {} : url.basename();
+    Optional<String> mime;
+    if (url.serialize().to_byte_string() == m_menu_image_url)
+        mime = m_menu_image_mime_type;
+    if (mime.has_value() && name.is_empty()) {
+        char stamp[32];
+        auto t = time(nullptr);
+        struct tm tm;
+        localtime_r(&t, &tm);
+        strftime(stamp, sizeof stamp, "image-%Y%m%d-%H%M%S", &tm);
+        name = stamp;
+    }
+    // A data: URL carries the file; RequestServer does not fetch data: URLs,
+    // so it is decoded and written here.
+    Optional<Web::Fetch::Infrastructure::DataURL> data;
+    if (url.scheme() == "data"sv) {
+        auto decoded = Web::Fetch::Infrastructure::process_data_url(url);
+        if (decoded.is_error()) {
+            WebView::Application::the().display_error_dialog("Unable to read the data: URL"sv);
+            return;
+        }
+        data = decoded.release_value();
+        if (!mime.has_value())
+            mime = data->mime_type.essence();
+    }
+    if (mime.has_value())
+        name = WebView::image_filename_with_extension(move(name), *mime);
+    auto path = WebView::Application::the().default_path_for_downloaded_file(name);
+    if (path.is_error())
+        return;
+    if (!data.has_value()) {
+        WebView::Application::the().file_downloader().download_file(is_private(), url, path.release_value(), WebView::FileDownloader::MayReplaceDestination::No);
+        return;
+    }
+    auto saved = [&]() -> ErrorOr<void> {
+        auto file = TRY(Core::File::open(path.value().string(), Core::File::OpenMode::Write | Core::File::OpenMode::MustBeNew));
+        return file->write_until_depleted(data->body.bytes());
+    }();
+    if (saved.is_error())
+        WebView::Application::the().display_error_dialog(ByteString::formatted("Unable to save {}: {}", path.value(), saved.error()));
+    else
+        WebView::Application::the().display_download_confirmation_dialog(path.value().basename(), path.value());
 }
 
 void TetronView::set_active(bool active)
@@ -1168,7 +1222,7 @@ void TetronView::handle_message(tetron_msg const& msg)
     case TETRON_MSG_DOWNLOAD:
         // Saved with the page's session (cookies), to the downloads directory.
         if (auto url = URL::Parser::basic_parse(StringView { msg.text, strlen(msg.text) }); url.has_value())
-            download_url(*url, PromptForPath::No);
+            save_to_downloads(*url);
         break;
     case TETRON_MSG_MEDIA: {
         static constexpr WebView::ContextMenuMediaAction actions[] = {
