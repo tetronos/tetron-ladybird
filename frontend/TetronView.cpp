@@ -231,6 +231,7 @@ void TetronView::request_media()
 // The page's answer to media_script.
 void TetronView::take_media(WebView::DebuggerValue const& result)
 {
+    trace("media received"sv);
     m_media_in_flight = false;
     m_media.clear();
     if (result.type == WebView::DebuggerValueType::String) {
@@ -272,6 +273,7 @@ void TetronView::deliver_when_ready()
 {
     if (m_tree_in_flight || m_media_in_flight)
         return;
+    trace("deliver"sv);
     m_frame_timeout->stop();
     send_media();
     deliver_frame();
@@ -711,7 +713,17 @@ void TetronView::take_bitmap(Gfx::Bitmap const& bitmap)
             out[x * 4 + 3] = row[x * 4 + 3];
         }
     }
-    auto hash = string_hash(reinterpret_cast<char const*>(frame.bgra.data()), frame.bgra.size(), size.width());
+    // FNV-1a on 8-byte words: a byte at a time took a quarter of the UI's CPU
+    // on a full screen video.
+    u64 hash = 0xcbf29ce484222325ull;
+    size_t n = frame.bgra.size(), i = 0;
+    for (; i + 8 <= n; i += 8) {
+        u64 word;
+        memcpy(&word, &frame.bgra[i], 8);
+        hash = (hash ^ word) * 0x100000001b3ull;
+    }
+    for (; i < n; ++i)
+        hash = (hash ^ frame.bgra[i]) * 0x100000001b3ull;
     if (hash == m_last_frame_hash)
         return;
     m_last_frame_hash = hash;
