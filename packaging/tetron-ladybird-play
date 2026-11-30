@@ -14,8 +14,8 @@ case $url in
     *) echo "tetron-ladybird-play: not a web address: $url"; exit 2 ;;
 esac
 
-# yt-dlp is the uv one in ~/.local/bin, as in the tetron-wm suite: a
-# distribution's copy (Debian's comes with mpv) falls behind YouTube.
+# yt-dlp is the release download in ~/.local/bin: a distribution's copy
+# (Debian's comes with mpv) falls behind YouTube.
 ytdlp=$HOME/.local/bin/yt-dlp
 
 pause() {
@@ -32,19 +32,14 @@ install_mpv() {
 }
 
 install_ytdlp() {
-    uv=$(command -v uv || echo "$HOME/.local/bin/uv")
-    if [ ! -x "$uv" ]; then
-        echo "Installing uv (https://astral.sh/uv) for yt-dlp..."
-        curl -LsSf https://astral.sh/uv/install.sh | sh || return 1
-        uv=$HOME/.local/bin/uv
-    fi
-    # deno: the JavaScript runtime yt-dlp needs for YouTube, in its own venv.
-    "$uv" tool install "yt-dlp[default,deno]" && ytdlp=$HOME/.local/bin/yt-dlp
+    mkdir -p "$HOME/.local/bin"
+    wget https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -O "$HOME/.local/bin/yt-dlp" || return 1
+    chmod a+rx "$HOME/.local/bin/yt-dlp"
 }
 
 missing=
 command -v mpv >/dev/null || missing="mpv"
-[ -x "$ytdlp" ] || missing="${missing:+$missing and }yt-dlp (with uv, in ~/.local/bin)"
+[ -x "$ytdlp" ] || missing="${missing:+$missing and }yt-dlp (in ~/.local/bin)"
 if [ -n "$missing" ]; then
     echo "Play in video player needs $missing."
     printf '%s' "Install now? [y/N] "
