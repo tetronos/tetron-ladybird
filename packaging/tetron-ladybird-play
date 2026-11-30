@@ -17,6 +17,9 @@ esac
 # yt-dlp is the release download in ~/.local/bin: a distribution's copy
 # (Debian's comes with mpv) falls behind YouTube.
 ytdlp=$HOME/.local/bin/yt-dlp
+# yt-dlp runs YouTube's JavaScript with deno, which it looks for on PATH.
+PATH=$HOME/.local/bin:$PATH
+export PATH
 
 pause() {
     printf '%s' "Press Enter to close. "
@@ -37,9 +40,29 @@ install_ytdlp() {
     chmod a+rx "$HOME/.local/bin/yt-dlp"
 }
 
+# deno: the JavaScript runtime yt-dlp needs for YouTube, from its GitHub
+# release (a zip; Python unpacks it, the yt-dlp release needs Python anyway).
+install_deno() {
+    case $(uname -m) in
+        x86_64 | amd64) arch=x86_64 ;;
+        aarch64 | arm64) arch=aarch64 ;;
+        *) echo "deno has no build for $(uname -m)"; return 1 ;;
+    esac
+    tmp=$(mktemp -d) || return 1
+    wget "https://github.com/denoland/deno/releases/latest/download/deno-$arch-unknown-linux-gnu.zip" -O "$tmp/deno.zip" &&
+        python3 -m zipfile -e "$tmp/deno.zip" "$tmp" &&
+        mkdir -p "$HOME/.local/bin" &&
+        mv "$tmp/deno" "$HOME/.local/bin/deno" &&
+        chmod a+rx "$HOME/.local/bin/deno"
+    status=$?
+    rm -rf "$tmp"
+    return $status
+}
+
 missing=
 command -v mpv >/dev/null || missing="mpv"
 [ -x "$ytdlp" ] || missing="${missing:+$missing and }yt-dlp (in ~/.local/bin)"
+command -v deno >/dev/null || missing="${missing:+$missing and }deno (in ~/.local/bin)"
 if [ -n "$missing" ]; then
     echo "Play in video player needs $missing."
     printf '%s' "Install now? [y/N] "
@@ -47,6 +70,7 @@ if [ -n "$missing" ]; then
     case $answer in y | Y | yes | Yes) ;; *) exit 1 ;; esac
     case $missing in *mpv*) install_mpv || { pause; exit 1; } ;; esac
     case $missing in *yt-dlp*) install_ytdlp || { pause; exit 1; } ;; esac
+    case $missing in *deno*) install_deno || { pause; exit 1; } ;; esac
 fi
 
 # SDL is left out of the audio drivers: without sound it is tried last and
