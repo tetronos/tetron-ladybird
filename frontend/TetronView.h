@@ -92,7 +92,7 @@ private:
     };
     Optional<Frame> m_newest_frame;   // changed, text not asked for yet
     Optional<Frame> m_waiting_frame;  // text asked for, sent with the answer
-    u32 m_last_frame_hash { 0 };
+    u64 m_last_frame_hash { 0 };
     bool m_tree_in_flight { false };
     struct Media {
         i32 x, y, w, h; // CSS pixels, viewport

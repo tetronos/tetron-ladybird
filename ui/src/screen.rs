@@ -82,6 +82,11 @@ pub struct Screen {
     graphics: Vec<u8>,
     /// The terminal's cell in its pixels (0 = unknown).
     term_cell: (u32, u32),
+    /// Quadrant colours of the last frame drawn, and what they were made from
+    /// (frame seq, top, rows, cols, scale): a render without a new frame
+    /// (text, the media list) reuses them.
+    quads: Vec<(Color, Color, Color, Color)>,
+    quads_of: Option<(u64, u32, u32, u32, u32)>,
 }
 
 impl Screen {
@@ -96,6 +101,8 @@ impl Screen {
             images: Images::default(),
             graphics: Vec::new(),
             term_cell: (0, 0),
+            quads: Vec::new(),
+            quads_of: None,
         })
     }
 
@@ -174,7 +181,24 @@ impl Screen {
     }
 
     /// Sample `frame` into the cells of rows `top..top + rows` (page area).
-    pub fn draw_frame(&self, cells: &mut [Cell], frame: &Frame, top: u32, rows: u32) {
+    pub fn draw_frame(&mut self, cells: &mut [Cell], frame: &Frame, top: u32, rows: u32) {
+        let rows = rows.min(self.rows.saturating_sub(top));
+        let key = (frame.seq, top, rows, self.cols, self.scale);
+        if self.quads_of != Some(key) || frame.seq == 0 {
+            self.quads = self.frame_quads(frame, rows);
+            self.quads_of = Some(key);
+        }
+        for row in 0..rows {
+            for col in 0..self.cols {
+                let cell = &mut cells[((top + row) * self.cols + col) as usize];
+                cell.quadrant = self.quads[(row * self.cols + col) as usize];
+                cell.grapheme = None;
+            }
+        }
+    }
+
+    /// Quadrant colours of `rows` rows of cells from `frame`.
+    fn frame_quads(&self, frame: &Frame, rows: u32) -> Vec<(Color, Color, Color, Color)> {
         let (fw, fh) = (frame.width as usize, frame.height as usize);
         let (cw, ch) = (CELL_W * self.scale, CELL_H * self.scale);
         // Quadrant sample: the average of a (cw / 2) x (ch / 2) block; pixels
@@ -200,14 +224,14 @@ impl Screen {
             Color::new((r / n) as u8, (g / n) as u8, (b / n) as u8)
         };
 
-        for row in 0..rows.min(self.rows.saturating_sub(top)) {
+        let mut quads = Vec::with_capacity((rows * self.cols) as usize);
+        for row in 0..rows {
             for col in 0..self.cols {
                 let (x, y) = ((col * cw) as usize, (row * ch) as usize);
-                let cell = &mut cells[((top + row) * self.cols + col) as usize];
-                cell.quadrant = (sample(x, y), sample(x + qw, y), sample(x + qw, y + qh), sample(x, y + qh));
-                cell.grapheme = None;
+                quads.push((sample(x, y), sample(x + qw, y), sample(x + qw, y + qh), sample(x, y + qh)));
             }
         }
+        quads
     }
 
     /// Draw page text over the page cells of rows `top..top + rows`.
