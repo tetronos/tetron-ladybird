@@ -1035,10 +1035,10 @@ mod tab_tests {
     #[test]
     fn switching_tabs_drops_the_old_frame() {
         let (mut app, _) = app();
-        app.set_frame(1, Frame { width: 1, height: 1, pixels: vec![0; 4] });
+        app.set_frame(1, Frame { width: 1, height: 1, pixels: vec![0; 4], seq: 1 });
         app.tab_activated(2);
         assert!(app.frame.is_none());
-        app.set_frame(1, Frame { width: 1, height: 1, pixels: vec![0; 4] });
+        app.set_frame(1, Frame { width: 1, height: 1, pixels: vec![0; 4], seq: 1 });
         assert!(app.frame.is_none(), "frames of other tabs are ignored");
     }
 }

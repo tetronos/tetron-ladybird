@@ -29,6 +29,9 @@ pub struct Frame {
     pub width: u32,
     pub height: u32,
     pub pixels: Vec<u8>,
+    /// Counts frames from the engine, so a render without a new frame can
+    /// skip the pictures (renders also come from text and the media list).
+    pub seq: u64,
 }
 
 /// One character of page text from the engine, positioned in page device pixels.

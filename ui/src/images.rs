@@ -89,17 +89,60 @@ pub struct Images {
     /// Resolution divisor for changing pictures, and when it last changed.
     level: u32,
     level_at: Instant,
+    /// TETRON_TRACE: counters logged once a second.
+    stats: Option<Stats>,
+    /// Frame::seq of the last update.
+    seq: u64,
+}
+
+/// Per-second picture counters (TETRON_TRACE): renders, pictures sent with
+/// pixels, placed again without pixels, bytes written, time spent in update.
+#[derive(Default)]
+struct Stats {
+    since: Option<Instant>,
+    renders: u32,
+    sent: u32,
+    placed: u32,
+    bytes: usize,
+    busy: Duration,
+}
+
+impl Stats {
+    fn log(&mut self, now: Instant) {
+        let since = *self.since.get_or_insert(now);
+        let span = now.duration_since(since);
+        if span < Duration::from_secs(1) {
+            return;
+        }
+        let secs = span.as_secs_f64();
+        crate::utils::log::write(
+            "STATS",
+            file!(),
+            line!(),
+            &format!(
+                "images/s: renders {:.1} sent {:.1} placed {:.1} KB {:.0} update-ms {:.0}",
+                self.renders as f64 / secs,
+                self.sent as f64 / secs,
+                self.placed as f64 / secs,
+                self.bytes as f64 / 1024.0 / secs,
+                self.busy.as_secs_f64() * 1000.0 / secs
+            ),
+        );
+        *self = Stats { since: Some(now), ..Default::default() };
+    }
 }
 
 impl Default for Images {
     fn default() -> Self {
         Images {
             shown: HashMap::new(),
-            max_fps: 24,
+            max_fps: 30,
             budget: 20_000_000,
             window: VecDeque::new(),
             level: 1,
             level_at: Instant::now(),
+            stats: std::env::var_os("TETRON_TRACE").map(|_| Stats::default()),
+            seq: 0,
         }
     }
 }
@@ -158,18 +201,21 @@ pub fn crop(frame: &Frame, at: CellRect, area: &Area) -> (Vec<u8>, u32, u32, u64
     let (x0, y0) = (at.0 * area.cell_w, (at.1 - area.top) * area.cell_h);
     let mut rgb = Vec::with_capacity((w * h * 3) as usize);
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    // Whole rows at a time; the hash takes a pixel per step (FNV-1a on words).
+    let inside_w = frame.width.saturating_sub(x0).min(w);
     for y in y0..y0 + h {
-        for x in x0..x0 + w {
-            let px = if x < frame.width && y < frame.height {
-                let i = ((y * frame.width + x) * 4) as usize;
-                [frame.pixels[i + 2], frame.pixels[i + 1], frame.pixels[i]]
-            } else {
-                [255, 255, 255]
-            };
-            for b in px {
-                hash = (hash ^ b as u64).wrapping_mul(0x100_0000_01b3);
+        let inside = if y < frame.height { inside_w } else { 0 };
+        if inside > 0 {
+            let i = ((y * frame.width + x0) * 4) as usize;
+            for px in frame.pixels[i..i + inside as usize * 4].chunks_exact(4) {
+                let word = u32::from_le_bytes([px[0], px[1], px[2], px[3]]) & 0x00ff_ffff;
+                hash = (hash ^ word as u64).wrapping_mul(0x100_0000_01b3);
+                rgb.extend_from_slice(&[px[2], px[1], px[0]]);
             }
-            rgb.extend_from_slice(&px);
+        }
+        for _ in inside..w {
+            hash = (hash ^ 0x00ff_ffff).wrapping_mul(0x100_0000_01b3);
+            rgb.extend_from_slice(&[255, 255, 255]);
         }
     }
     (rgb, w, h, hash)
@@ -181,6 +227,7 @@ impl Images {
     /// menu the UI draws over the page) are not shown.
     pub fn update(&mut self, out: &mut Vec<u8>, frame: &Frame, media: &[MediaRect], area: &Area, covers: &[CellRect]) {
         let now = Instant::now();
+        let start = out.len();
         let min_gap = Duration::from_millis(1000 / self.max_fps.max(1) as u64);
         let mut wanted: HashSet<u32> = HashSet::new();
         let mut taken: HashSet<CellRect> = HashSet::new();
@@ -198,8 +245,13 @@ impl Images {
             let prev = self.shown.get(&rect.id).map(|s| (s.at, s.hash, s.sent, s.level));
             // Changing pixels (video) wait for their turn; the old picture stays
             // until then, and the next render picks the newest frame.
-            if let Some((was, _, sent, _)) = prev {
-                if was == at && now.duration_since(sent) < min_gap {
+            // A render without a new frame (text, media list) changes no
+            // pixels; a picture below full resolution still waits to sharpen.
+            // The gap allows a quarter early, so a 30 fps video keeps every
+            // frame under a 30 fps cap despite jitter.
+            if let Some((was, _, sent, level)) = prev {
+                let same_frame = frame.seq == self.seq && level == 1;
+                if was == at && (same_frame || now.duration_since(sent) < min_gap * 3 / 4) {
                     continue;
                 }
             }
@@ -210,10 +262,12 @@ impl Images {
                         continue;
                     }
                     kitty::transmit(out, image, &rgb, w, h, at.0, at.1, at.2, at.3);
+                    self.tally(true);
                     (now, 1)
                 }
                 Some((_, old, sent, level)) if old == hash => {
                     kitty::place(out, image, at.0, at.1, at.2, at.3);
+                    self.tally(false);
                     (sent, level)
                 }
                 Some(_) => {
@@ -222,10 +276,12 @@ impl Images {
                     let before = out.len();
                     kitty::transmit(out, image, &small, w2, h2, at.0, at.1, at.2, at.3);
                     self.window.push_back((now, out.len() - before));
+                    self.tally(true);
                     (now, level)
                 }
                 None => {
                     kitty::transmit(out, image, &rgb, w, h, at.0, at.1, at.2, at.3);
+                    self.tally(true);
                     (now, 1)
                 }
             };
@@ -235,6 +291,24 @@ impl Images {
         for id in gone {
             if let Some(s) = self.shown.remove(&id) {
                 kitty::delete(out, s.image);
+            }
+        }
+        self.seq = frame.seq;
+        if let Some(stats) = &mut self.stats {
+            stats.renders += 1;
+            stats.bytes += out.len() - start;
+            let end = Instant::now();
+            stats.busy += end.duration_since(now);
+            stats.log(end);
+        }
+    }
+
+    fn tally(&mut self, sent: bool) {
+        if let Some(stats) = &mut self.stats {
+            if sent {
+                stats.sent += 1;
+            } else {
+                stats.placed += 1;
             }
         }
     }
@@ -287,7 +361,7 @@ mod tests {
     }
 
     fn frame(color: u8) -> Frame {
-        Frame { width: 80, height: 80, pixels: vec![color; 80 * 80 * 4] }
+        Frame { width: 80, height: 80, pixels: vec![color; 80 * 80 * 4], seq: color as u64 }
     }
 
     fn rect(id: u32, x: i32, y: i32, w: i32, h: i32) -> MediaRect {
@@ -359,6 +433,31 @@ mod tests {
         out.clear();
         images.update(&mut out, &frame(2), &[rect(1, 0, 0, 16, 16)], &a, &[]);
         assert!(out.is_empty(), "a new frame within the gap waits");
+    }
+
+    #[test]
+    fn a_30_fps_video_keeps_every_frame_under_the_30_fps_cap() {
+        let a = area();
+        let mut images = Images::default();
+        let mut out = Vec::new();
+        images.update(&mut out, &frame(1), &[rect(1, 0, 0, 16, 16)], &a, &[]);
+        // The next frame came 30 ms later (jitter, under 1/30 s): still sent.
+        images.shown.get_mut(&1).unwrap().sent -= Duration::from_millis(30);
+        out.clear();
+        images.update(&mut out, &frame(2), &[rect(1, 0, 0, 16, 16)], &a, &[]);
+        assert!(String::from_utf8_lossy(&out).contains("a=T"));
+    }
+
+    #[test]
+    fn a_render_without_a_new_frame_sends_nothing() {
+        let a = area();
+        let mut images = Images::default();
+        let mut out = Vec::new();
+        images.update(&mut out, &frame(1), &[rect(1, 0, 0, 16, 16)], &a, &[]);
+        images.shown.get_mut(&1).unwrap().sent -= Duration::from_secs(1);
+        out.clear();
+        images.update(&mut out, &frame(1), &[rect(1, 0, 0, 16, 16)], &a, &[]);
+        assert!(out.is_empty());
     }
 
     #[test]

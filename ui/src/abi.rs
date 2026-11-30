@@ -460,7 +460,9 @@ pub extern "C" fn tetron_ui_frame(ptr: *mut TetronUi, tab: u32, bgra: *const u8,
         }
         let _ = std::fs::write(path, ppm);
     }
-    send(ui, Event::Frame(tab, Frame { width, height, pixels }));
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    send(ui, Event::Frame(tab, Frame { width, height, pixels, seq }));
 }
 
 #[no_mangle]
