@@ -2,7 +2,7 @@
 
 A web browser for the terminal, built on the [Ladybird](https://github.com/LadybirdBrowser/ladybird) engine. Part of TetronOS, beside [tetron-browser](https://github.com/tetronos/tetron-browser) (Chromium based).
 
-Status: early, usable for reading and browsing. Design: [docs/DESIGN_tetron-ladybird_terminal_browser_architecture.md](docs/DESIGN_tetron-ladybird_terminal_browser_architecture.md).
+Status: early, usable for reading and browsing.
 
 tetron-ladybird is not an official Ladybird product; it is a separate program built on the Ladybird engine.
 

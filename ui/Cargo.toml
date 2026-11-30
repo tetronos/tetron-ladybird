@@ -3,7 +3,7 @@
 # Copied from tetron-browser (Carbonyl) at v0.15.5 and changed freely from there.
 # Built as a static library and linked into the C++ frontend in ../frontend.
 # Starting point only: being reshaped to the engine-neutral message ABI in
-# docs/DESIGN_tetron-ladybird_terminal_browser_architecture.md.
+# ../frontend/tetron_ui.h.
 [package]
 name = "tetron-term"
 version = "0.15.0"
