@@ -422,6 +422,10 @@ impl App {
                 Ok(()) => self.set_notice(format!("opened in default app: {url}")),
                 Err(e) => self.set_notice(e),
             },
+            Action::PlayInPlayer(url) => match menu::play_in_player(&url) {
+                Ok(()) => self.set_notice(format!("playing in video player: {url}")),
+                Err(e) => self.set_notice(e),
+            },
             Action::Back => self.press(Button::Back),
             Action::Forward => self.press(Button::Forward),
             Action::Reload => self.send(Msg { kind: kind::RELOAD, ..Default::default() }),

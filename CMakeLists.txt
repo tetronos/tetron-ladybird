@@ -64,3 +64,5 @@ target_link_libraries(tetron-ladybird PRIVATE
 include(GNUInstallDirs)
 set_target_properties(tetron-ladybird PROPERTIES INSTALL_RPATH "$ORIGIN:$ORIGIN/../lib")
 install(TARGETS tetron-ladybird RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+# "Play ... in video player": mpv with yt-dlp, beside the binary.
+install(PROGRAMS packaging/tetron-ladybird-play DESTINATION ${CMAKE_INSTALL_BINDIR})

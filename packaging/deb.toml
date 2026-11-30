@@ -64,6 +64,12 @@ src = "tetron-ladybird"
 dst = "usr/bin/tetron-ladybird"
 mode = "0755"
 
+# "Play ... in video player" (mpv with yt-dlp), beside the binary.
+[[files]]
+src = "tetron-ladybird-play"
+dst = "usr/lib/tetron-ladybird/bin/tetron-ladybird-play"
+mode = "0755"
+
 # BSD licenses: the full text ships with the binaries.
 [[files]]
 src = "../dist/copyright"
