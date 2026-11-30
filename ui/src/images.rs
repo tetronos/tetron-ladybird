@@ -184,7 +184,7 @@ impl Default for Images {
         Images {
             shown: HashMap::new(),
             max_fps: 30,
-            budget: 20_000_000,
+            budget: 40_000_000,
             window: VecDeque::new(),
             level: 1,
             level_at: Instant::now(),
