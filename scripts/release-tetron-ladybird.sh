@@ -48,8 +48,6 @@ scripts/docker-shell.sh sh -euc '
         [ -x "$f" ] && progs="$progs libexec/${f##*/}"
     done
     for p in $progs; do cp -L $prefix/$p $tree/$p; done
-    # The video player script (mpv with yt-dlp), beside the binary.
-    cp packaging/tetron-ladybird-play $tree/bin/
     # Libraries loaded with dlopen, which ldd can not see: the bundled FFmpeg
     # (libavcodec-ladybird, libavutil-ladybird in lib), opened by
     # LibMediaCodecs. Each ships under its soname, and its own libraries join
@@ -75,6 +73,9 @@ scripts/docker-shell.sh sh -euc '
     cp -rL $prefix/share/Lagom $tree/share/
     # Strip symbols: the prefix is a RelWithDebInfo build.
     find $tree -type f \( -path "*/bin/*" -o -path "*/libexec/*" -o -name "*.so*" \) -exec llvm-strip-22 --strip-unneeded {} +
+    # The video player script (mpv with yt-dlp), beside the binary; after
+    # the strip, which takes only object files.
+    cp packaging/tetron-ladybird-play $tree/bin/
     chmod -R u+w,go-w $tree
 '
 # Licenses: tetron-ladybird (BSD-3-Clause, with code from Carbonyl), Ladybird
