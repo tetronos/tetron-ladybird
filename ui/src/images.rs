@@ -119,7 +119,15 @@ struct Shown {
     sent: Instant,
     /// Resolution divisor it was sent at (1 = full).
     level: u32,
+    /// Token bucket for changing pixels: max_fps tokens a second, at most
+    /// BURST saved, one per send. Frames come unevenly (16 ms, then 50 ms);
+    /// a fixed minimum gap dropped the early one of each pair.
+    tokens: f64,
+    tick: Instant,
 }
+
+/// Sends a changing picture may save up.
+const BURST: f64 = 2.0;
 
 pub struct Images {
     shown: HashMap<u32, Shown>,
@@ -220,6 +228,11 @@ pub fn shrink(rgb: &[u8], w: u32, h: u32, level: u32) -> (Vec<u8>, u32, u32) {
     (out, w2, h2)
 }
 
+/// `a` lies inside `b` and is smaller.
+fn inside(a: CellRect, b: CellRect) -> bool {
+    a != b && a.0 >= b.0 && a.1 >= b.1 && a.0 + a.2 <= b.0 + b.2 && a.1 + a.3 <= b.1 + b.3
+}
+
 fn overlaps(a: CellRect, b: CellRect) -> bool {
     a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3
 }
@@ -275,14 +288,21 @@ impl Images {
     pub fn update(&mut self, out: &mut Vec<u8>, frame: &Frame, media: &[MediaRect], area: &Area, covers: &[CellRect]) {
         let now = Instant::now();
         let start = out.len();
-        let min_gap = Duration::from_millis(1000 / self.max_fps.max(1) as u64);
+        let fps = self.max_fps.max(1) as f64;
         let mut wanted: HashSet<u32> = HashSet::new();
         let mut taken: HashSet<CellRect> = HashSet::new();
-        for rect in media {
+        // A picture inside another (a player's control icons over its video)
+        // is in the outer one's crop already: sent alone it would go again
+        // with every video frame, since its crop holds video pixels too.
+        let boxes: Vec<Option<CellRect>> = media.iter().map(|r| cells_of(r, area)).collect();
+        for (n, rect) in media.iter().enumerate() {
             if wanted.len() >= MAX_IMAGES {
                 break;
             }
-            let Some(at) = cells_of(rect, area) else { continue };
+            let Some(at) = boxes[n] else { continue };
+            if boxes.iter().flatten().any(|&b| inside(at, b)) {
+                continue;
+            }
             // The same box twice (a picture and its img): once.
             if covers.iter().any(|&c| overlaps(c, at)) || !taken.insert(at) || wanted.contains(&rect.id) {
                 continue;
@@ -290,15 +310,14 @@ impl Images {
             wanted.insert(rect.id);
             let image = ID_BASE + rect.id % 0xffff;
             let prev = self.shown.get(&rect.id).map(|s| (s.at, s.hash, s.sent, s.level));
-            // Changing pixels (video) wait for their turn; the old picture stays
+            let mut tokens = self.shown.get(&rect.id).map_or(1.0, |s| (s.tokens + now.duration_since(s.tick).as_secs_f64() * fps).min(BURST));
+            // Changing pixels (video) wait for a token; the old picture stays
             // until then, and the next render picks the newest frame.
             // A render without a new frame (text, media list) changes no
             // pixels; a picture below full resolution still waits to sharpen.
-            // The gap allows a quarter early, so a 30 fps video keeps every
-            // frame under a 30 fps cap despite jitter.
-            if let Some((was, _, sent, level)) = prev {
+            if let Some((was, _, _, level)) = prev {
                 let same_frame = frame.seq == self.seq && level == 1;
-                if was == at && (same_frame || now.duration_since(sent) < min_gap * 3 / 4) {
+                if was == at && (same_frame || tokens < 1.0) {
                     continue;
                 }
             }
@@ -330,6 +349,7 @@ impl Images {
                     if let Some(st) = &mut self.stats { st.last = (w2, h2, level) }
                     self.window.push_back((now, out.len() - before));
                     self.tally(true);
+                    tokens -= 1.0;
                     (now, level)
                 }
                 None => {
@@ -341,7 +361,7 @@ impl Images {
                     (now, 1)
                 }
             };
-            self.shown.insert(rect.id, Shown { image, at, hash, sent, level });
+            self.shown.insert(rect.id, Shown { image, at, hash, sent, level, tokens, tick: now });
         }
         let gone: Vec<u32> = self.shown.keys().filter(|id| !wanted.contains(id)).copied().collect();
         for id in gone {
@@ -472,6 +492,19 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_inside_another_is_not_sent_alone() {
+        let a = area();
+        let mut images = Images::default();
+        let mut out = Vec::new();
+        // An icon (1 x 1 cells after rounding: 8 x 8 px) inside a video.
+        let icon = rect(2, 8, 16, 8, 8);
+        let video = MediaRect { kind: MEDIA_VIDEO, ..rect(1, 0, 0, 40, 40) };
+        images.update(&mut out, &frame(1), &[video, icon], &a, &[]);
+        assert_eq!(images.count(), 1);
+        assert!(images.shown.contains_key(&1));
+    }
+
+    #[test]
     fn covered_pictures_are_hidden() {
         let a = area();
         let mut images = Images::default();
@@ -486,9 +519,31 @@ mod tests {
         let mut images = Images { max_fps: 1, ..Default::default() };
         let mut out = Vec::new();
         images.update(&mut out, &frame(1), &[rect(1, 0, 0, 16, 16)], &a, &[]);
+        // One saved send goes at once (an early frame), then the bucket is empty.
         out.clear();
         images.update(&mut out, &frame(2), &[rect(1, 0, 0, 16, 16)], &a, &[]);
-        assert!(out.is_empty(), "a new frame within the gap waits");
+        assert!(!out.is_empty(), "the saved send");
+        out.clear();
+        images.update(&mut out, &frame(3), &[rect(1, 0, 0, 16, 16)], &a, &[]);
+        assert!(out.is_empty(), "a new frame without a token waits");
+    }
+
+    #[test]
+    fn uneven_frames_keep_the_average_rate() {
+        // 30 fps arriving 16 ms, 50 ms, 16 ms, 50 ms...: all go under a 30 cap.
+        let a = area();
+        let mut images = Images::default();
+        let mut out = Vec::new();
+        images.update(&mut out, &frame(1), &[rect(1, 0, 0, 16, 16)], &a, &[]);
+        let mut sent = 0;
+        for (n, ms) in [16u64, 50, 16, 50, 16, 50, 16, 50].iter().enumerate() {
+            let s = images.shown.get_mut(&1).unwrap();
+            s.tick -= Duration::from_millis(*ms);
+            out.clear();
+            images.update(&mut out, &frame(n as u8 + 2), &[rect(1, 0, 0, 16, 16)], &a, &[]);
+            sent += out.windows(3).any(|w| w == b"a=T") as u32;
+        }
+        assert_eq!(sent, 8);
     }
 
     #[test]
@@ -498,7 +553,9 @@ mod tests {
         let mut out = Vec::new();
         images.update(&mut out, &frame(1), &[rect(1, 0, 0, 16, 16)], &a, &[]);
         // The next frame came 30 ms later (jitter, under 1/30 s): still sent.
-        images.shown.get_mut(&1).unwrap().sent -= Duration::from_millis(30);
+        let s = images.shown.get_mut(&1).unwrap();
+        s.sent -= Duration::from_millis(30);
+        s.tick -= Duration::from_millis(30);
         out.clear();
         images.update(&mut out, &frame(2), &[rect(1, 0, 0, 16, 16)], &a, &[]);
         assert!(String::from_utf8_lossy(&out).contains("a=T"));
