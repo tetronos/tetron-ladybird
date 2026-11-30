@@ -11,8 +11,13 @@
 //! (scrolling) is placed again without pixel data, one whose pixels changed
 //! (video, animation, a crop at the page edge) is sent again, at most
 //! `max_fps` times a second.
+//!
+//! Data cap: changing pictures may send at most `budget` bytes a second. Over
+//! it, they are sent at a lower resolution (the terminal scales them up to the
+//! same cells), and frames are dropped while far over it. A picture that stops
+//! changing (a paused video) is sent again at full resolution.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use crate::output::kitty;
@@ -35,6 +40,8 @@ pub const MEDIA_IMAGE: u32 = 0;
 pub const MEDIA_VIDEO: u32 = 1;
 pub const MEDIA_CANVAS: u32 = 2;
 pub const MEDIA_SVG: u32 = 3;
+/// An iframe: its whole box, since the page can not look inside other sites.
+pub const MEDIA_FRAME: u32 = 4;
 
 /// A block of cells: column, row (terminal), columns, rows.
 pub type CellRect = (u32, u32, u32, u32);
@@ -56,22 +63,71 @@ const MAX_IMAGES: usize = 96;
 /// Kitty image ids start here, clear of small ids other programs pick.
 const ID_BASE: u32 = 0x5445_0000;
 
+/// Lowest resolution under the data cap: 1/8 of the cell resolution.
+const MAX_LEVEL: u32 = 8;
+
+/// A picture sent below full resolution is sent again at full once it has
+/// been still this long.
+const SHARPEN_AFTER: Duration = Duration::from_millis(400);
+
 struct Shown {
     image: u32,
     at: CellRect,
     hash: u64,
     sent: Instant,
+    /// Resolution divisor it was sent at (1 = full).
+    level: u32,
 }
 
 pub struct Images {
     shown: HashMap<u32, Shown>,
     pub max_fps: u32,
+    /// Bytes a second for changing pictures; 0 = no cap.
+    pub budget: usize,
+    /// Bytes sent for changing pictures in the last second.
+    window: VecDeque<(Instant, usize)>,
+    /// Resolution divisor for changing pictures, and when it last changed.
+    level: u32,
+    level_at: Instant,
 }
 
 impl Default for Images {
     fn default() -> Self {
-        Images { shown: HashMap::new(), max_fps: 24 }
+        Images {
+            shown: HashMap::new(),
+            max_fps: 24,
+            budget: 20_000_000,
+            window: VecDeque::new(),
+            level: 1,
+            level_at: Instant::now(),
+        }
     }
+}
+
+/// Every `level` x `level` block of `rgb` (`w` x `h`) averaged to one pixel.
+pub fn shrink(rgb: &[u8], w: u32, h: u32, level: u32) -> (Vec<u8>, u32, u32) {
+    if level <= 1 {
+        return (rgb.to_vec(), w, h);
+    }
+    let (w2, h2) = ((w / level).max(1), (h / level).max(1));
+    let mut out = Vec::with_capacity((w2 * h2 * 3) as usize);
+    for y in 0..h2 {
+        for x in 0..w2 {
+            let mut sum = [0u32; 3];
+            let mut n = 0;
+            for yy in y * level..((y + 1) * level).min(h) {
+                for xx in x * level..((x + 1) * level).min(w) {
+                    let i = ((yy * w + xx) * 3) as usize;
+                    for c in 0..3 {
+                        sum[c] += rgb[i + c] as u32;
+                    }
+                    n += 1;
+                }
+            }
+            out.extend(sum.map(|v| (v / n.max(1)) as u8));
+        }
+    }
+    (out, w2, h2)
 }
 
 fn overlaps(a: CellRect, b: CellRect) -> bool {
@@ -139,27 +195,41 @@ impl Images {
             }
             wanted.insert(rect.id);
             let image = ID_BASE + rect.id % 0xffff;
-            let prev = self.shown.get(&rect.id).map(|s| (s.at, s.hash, s.sent));
+            let prev = self.shown.get(&rect.id).map(|s| (s.at, s.hash, s.sent, s.level));
             // Changing pixels (video) wait for their turn; the old picture stays
             // until then, and the next render picks the newest frame.
-            if let Some((was, _, sent)) = prev {
+            if let Some((was, _, sent, _)) = prev {
                 if was == at && now.duration_since(sent) < min_gap {
                     continue;
                 }
             }
             let (rgb, w, h, hash) = crop(frame, at, area);
-            let sent = match prev {
-                Some((was, old, _)) if old == hash && was == at => continue,
-                Some((_, old, sent)) if old == hash => {
-                    kitty::place(out, image, at.0, at.1, at.2, at.3);
-                    sent
-                }
-                _ => {
+            let (sent, level) = match prev {
+                Some((was, old, sent, level)) if old == hash && was == at => {
+                    if level == 1 || now.duration_since(sent) < SHARPEN_AFTER {
+                        continue;
+                    }
                     kitty::transmit(out, image, &rgb, w, h, at.0, at.1, at.2, at.3);
-                    now
+                    (now, 1)
+                }
+                Some((_, old, sent, level)) if old == hash => {
+                    kitty::place(out, image, at.0, at.1, at.2, at.3);
+                    (sent, level)
+                }
+                Some(_) => {
+                    let Some(level) = self.change_level(now) else { continue };
+                    let (small, w2, h2) = shrink(&rgb, w, h, level);
+                    let before = out.len();
+                    kitty::transmit(out, image, &small, w2, h2, at.0, at.1, at.2, at.3);
+                    self.window.push_back((now, out.len() - before));
+                    (now, level)
+                }
+                None => {
+                    kitty::transmit(out, image, &rgb, w, h, at.0, at.1, at.2, at.3);
+                    (now, 1)
                 }
             };
-            self.shown.insert(rect.id, Shown { image, at, hash, sent });
+            self.shown.insert(rect.id, Shown { image, at, hash, sent, level });
         }
         let gone: Vec<u32> = self.shown.keys().filter(|id| !wanted.contains(id)).copied().collect();
         for id in gone {
@@ -167,6 +237,28 @@ impl Images {
                 kitty::delete(out, s.image);
             }
         }
+    }
+
+    /// The resolution divisor for the next changing picture under the data
+    /// cap, or None to drop this frame (far over the cap).
+    fn change_level(&mut self, now: Instant) -> Option<u32> {
+        if self.budget == 0 {
+            return Some(1);
+        }
+        while self.window.front().is_some_and(|&(t, _)| now.duration_since(t) > Duration::from_secs(1)) {
+            self.window.pop_front();
+        }
+        let total: usize = self.window.iter().map(|&(_, n)| n).sum();
+        let since = now.duration_since(self.level_at);
+        if total > self.budget && self.level < MAX_LEVEL && since >= Duration::from_millis(250) {
+            self.level += 1;
+            self.level_at = now;
+        } else if total < self.budget / 4 && self.level > 1 && since >= Duration::from_secs(1) {
+            // One level up at most quadruples the bytes: stays under the cap.
+            self.level -= 1;
+            self.level_at = now;
+        }
+        (total <= self.budget * 2).then_some(self.level)
     }
 
     /// Remove every image (navigation, tab change, mode change).
@@ -267,5 +359,40 @@ mod tests {
         out.clear();
         images.update(&mut out, &frame(2), &[rect(1, 0, 0, 16, 16)], &a, &[]);
         assert!(out.is_empty(), "a new frame within the gap waits");
+    }
+
+    #[test]
+    fn shrink_averages_blocks() {
+        let rgb = [0, 0, 0, 100, 100, 100, 200, 200, 200, 100, 100, 100];
+        assert_eq!(shrink(&rgb, 2, 2, 2), (vec![100, 100, 100], 1, 1));
+        assert_eq!(shrink(&rgb, 2, 2, 1).1, 2);
+    }
+
+    #[test]
+    fn over_the_cap_lowers_resolution_and_sharpens_when_still() {
+        let a = area();
+        let mut images = Images { max_fps: 1_000_000, budget: 10, ..Default::default() };
+        images.level_at -= Duration::from_secs(2);
+        let mut out = Vec::new();
+        images.update(&mut out, &frame(1), &[rect(1, 0, 0, 16, 16)], &a, &[]);
+        // First change: under the cap (empty window), full resolution.
+        out.clear();
+        images.update(&mut out, &frame(2), &[rect(1, 0, 0, 16, 16)], &a, &[]);
+        assert!(String::from_utf8_lossy(&out).contains("s=16,v=16"));
+        // Now over 10 bytes a second: dropped (far over), level raised.
+        out.clear();
+        images.update(&mut out, &frame(3), &[rect(1, 0, 0, 16, 16)], &a, &[]);
+        assert!(out.is_empty());
+        assert_eq!(images.level, 2);
+        // Under the cap again: sent at half resolution.
+        images.window.clear();
+        images.update(&mut out, &frame(4), &[rect(1, 0, 0, 16, 16)], &a, &[]);
+        assert!(String::from_utf8_lossy(&out).contains("s=8,v=8"));
+        // Still for a while: full resolution again.
+        out.clear();
+        images.shown.get_mut(&1).unwrap().sent -= SHARPEN_AFTER;
+        images.update(&mut out, &frame(4), &[rect(1, 0, 0, 16, 16)], &a, &[]);
+        assert!(String::from_utf8_lossy(&out).contains("s=16,v=16"));
+        assert_eq!(images.shown[&1].level, 1);
     }
 }

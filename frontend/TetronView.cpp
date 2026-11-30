@@ -198,7 +198,7 @@ TetronView::CellPixels TetronView::cell_pixels() const
     return { static_cast<int>(max(width, 1u)), static_cast<int>(max(height, 1u)) };
 }
 
-// Pictures on the page, for Kitty graphics: img, video, canvas and svg
+// Pictures on the page, for Kitty graphics: img, video, canvas, svg and iframe
 // elements, and elements with an inline background image (video posters,
 // hero banners), that are visible in the viewport, as "x,y,w,h,kind,id;..." in CSS
 // pixels. Video, canvas and decorative images (alt="") are not in the
@@ -207,17 +207,16 @@ TetronView::CellPixels TetronView::cell_pixels() const
 // moved from a new one.
 static constexpr StringView media_script = R"~~~((()=>{const d=document;if(!d.__tetronMedia){d.__tetronMedia=new WeakMap();d.__tetronMediaNext=0;}
 const ids=d.__tetronMedia,W=innerWidth,H=innerHeight,out=[];
-for(const e of d.querySelectorAll('img,video,canvas,svg,[style*="background-image"]')){
-const r=e.getBoundingClientRect();
-if(r.width<4||r.height<4||r.bottom<=0||r.right<=0||r.top>=H||r.left>=W)continue;
-const t=e.localName;
+for(const e of d.querySelectorAll('img,video,canvas,svg,iframe,[style*="background-image"]')){
+const r=e.getBoundingClientRect(),t=e.localName,m=t==='iframe'?32:4;
+if(r.width<m||r.height<m||r.bottom<=0||r.right<=0||r.top>=H||r.left>=W)continue;
 if(t==='svg'&&e.parentElement&&e.parentElement.closest('svg'))continue;
 if(t==='img'&&e.complete&&e.naturalWidth===0)continue;
-if(!/^(img|video|canvas|svg)$/.test(t)&&!e.style.backgroundImage.includes('url('))continue;
+if(!/^(img|video|canvas|svg|iframe)$/.test(t)&&!e.style.backgroundImage.includes('url('))continue;
 const cs=getComputedStyle(e);
 if(cs.visibility!=='visible'||cs.opacity==='0')continue;
 let id=ids.get(e);if(!id){id=++d.__tetronMediaNext;ids.set(e,id);}
-const k=t==='video'?1:t==='canvas'?2:t==='svg'?3:0;
+const k=t==='video'?1:t==='canvas'?2:t==='svg'?3:t==='iframe'?4:0;
 out.push(Math.round(r.left)+','+Math.round(r.top)+','+Math.round(r.width)+','+Math.round(r.height)+','+k+','+id);}
 return out.join(';');})())~~~"sv;
 

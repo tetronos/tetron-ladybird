@@ -250,6 +250,9 @@ pub extern "C" fn tetron_ui_start(terminal_fd: c_int, wake_fd: c_int, argc: c_in
     if let Some(fps) = env("TETRON_LADYBIRD_VIDEO_FPS").and_then(|v| v.parse().ok()) {
         screen.set_max_fps(fps);
     }
+    if let Some(mb) = env("TETRON_LADYBIRD_VIDEO_MBPS").and_then(|v| v.parse::<f64>().ok()) {
+        screen.set_video_budget((mb.max(0.0) * 1_000_000.0) as usize);
+    }
     let (sender, receiver) = channel::<Event>();
 
     // Input thread: blocking reads of the terminal. It stays blocked in read()

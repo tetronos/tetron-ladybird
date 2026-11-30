@@ -181,6 +181,8 @@ enum tetron_media_kind {
     TETRON_MEDIA_KIND_VIDEO = 1,
     TETRON_MEDIA_KIND_CANVAS = 2,
     TETRON_MEDIA_KIND_SVG = 3,
+    // An iframe: its whole box (other sites can not be looked into).
+    TETRON_MEDIA_KIND_FRAME = 4,
 };
 
 typedef struct {

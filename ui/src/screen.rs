@@ -135,6 +135,11 @@ impl Screen {
         self.images.max_fps = fps;
     }
 
+    /// Bytes a second changing pictures may send (0 = no cap).
+    pub fn set_video_budget(&mut self, bytes: usize) {
+        self.images.budget = bytes;
+    }
+
     pub fn cols(&self) -> u32 {
         self.cols
     }
