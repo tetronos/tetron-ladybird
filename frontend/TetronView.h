@@ -101,6 +101,14 @@ private:
     };
     Vector<Media> m_media;
     bool m_media_in_flight { false };
+    // Text and media are asked for again with a frame only when something on
+    // the page may have moved (see mark_moving); until then a frame goes out
+    // with the text and media held, so a playing video does not make the page
+    // build its whole accessibility tree and run the media script per frame.
+    void mark_moving(int ms = 600);
+    static i64 now_ms();
+    i64 m_sync_until { 0 };   // frames before this time are synced
+    i64 m_last_sync { 0 };    // when text and media were last asked for
     RefPtr<Core::Timer> m_frame_timeout;
 };
 
