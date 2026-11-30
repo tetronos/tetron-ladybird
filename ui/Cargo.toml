@@ -6,7 +6,7 @@
 # ../frontend/tetron_ui.h.
 [package]
 name = "tetron-term"
-version = "0.15.2"
+version = "0.15.3"
 edition = "2021"
 license = "BSD-3-Clause"
 
