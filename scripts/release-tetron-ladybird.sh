@@ -48,6 +48,8 @@ scripts/docker-shell.sh sh -euc '
         [ -x "$f" ] && progs="$progs libexec/${f##*/}"
     done
     for p in $progs; do cp -L $prefix/$p $tree/$p; done
+    # The video player script (mpv with yt-dlp), beside the binary.
+    cp packaging/tetron-ladybird-play $tree/bin/
     # Libraries loaded with dlopen, which ldd can not see: the bundled FFmpeg
     # (libavcodec-ladybird, libavutil-ladybird in lib), opened by
     # LibMediaCodecs. Each ships under its soname, and its own libraries join

@@ -1,0 +1,82 @@
+#!/bin/sh
+# tetron-ladybird-play URL: play the video of a web page in mpv (Kitty
+# graphics), with yt-dlp finding the video. tetron-ladybird runs it in a
+# tetron-wm window for "Play ... in video player".
+#
+# YouTube ends playback in Ladybird after about 28 s (its stream protection
+# rejects the session) and refuses mpv's own requests (403), so YouTube goes
+# through yt-dlp's downloader into mpv (no seeking). Other sites first try
+# mpv's yt-dlp hook (seeking works), then the same pipe.
+
+url=$1
+case $url in
+    http://* | https://*) ;;
+    *) echo "tetron-ladybird-play: not a web address: $url"; exit 2 ;;
+esac
+
+# yt-dlp is the uv one in ~/.local/bin, as in the tetron-wm suite: a
+# distribution's copy (Debian's comes with mpv) falls behind YouTube.
+ytdlp=$HOME/.local/bin/yt-dlp
+
+pause() {
+    printf '%s' "Press Enter to close. "
+    read -r _
+}
+
+install_mpv() {
+    if command -v apt-get >/dev/null; then sudo apt-get install -y mpv
+    elif command -v dnf >/dev/null; then sudo dnf install -y mpv
+    elif command -v pacman >/dev/null; then sudo pacman -S --needed --noconfirm mpv
+    else echo "Install mpv with your package manager."; return 1
+    fi
+}
+
+install_ytdlp() {
+    uv=$(command -v uv || echo "$HOME/.local/bin/uv")
+    if [ ! -x "$uv" ]; then
+        echo "Installing uv (https://astral.sh/uv) for yt-dlp..."
+        curl -LsSf https://astral.sh/uv/install.sh | sh || return 1
+        uv=$HOME/.local/bin/uv
+    fi
+    # deno: the JavaScript runtime yt-dlp needs for YouTube, in its own venv.
+    "$uv" tool install "yt-dlp[default,deno]" && ytdlp=$HOME/.local/bin/yt-dlp
+}
+
+missing=
+command -v mpv >/dev/null || missing="mpv"
+[ -x "$ytdlp" ] || missing="${missing:+$missing and }yt-dlp (with uv, in ~/.local/bin)"
+if [ -n "$missing" ]; then
+    echo "Play in video player needs $missing."
+    printf '%s' "Install now? [y/N] "
+    read -r answer
+    case $answer in y | Y | yes | Yes) ;; *) exit 1 ;; esac
+    case $missing in *mpv*) install_mpv || { pause; exit 1; } ;; esac
+    case $missing in *yt-dlp*) install_ytdlp || { pause; exit 1; } ;; esac
+fi
+
+# SDL is left out of the audio drivers: without sound it is tried last and
+# takes the console's display away from VTium.
+set -- --vo=kitty --vo-kitty-use-shm=no --ao=pipewire,pulse,alsa,null --really-quiet
+
+pipe() {
+    "$ytdlp" -q --no-warnings -f "bv*[height<=720]+ba/b[height<=720]/b" -o - -- "$url" | mpv "$@" -
+}
+
+echo "Loading $url ..."
+case $url in
+    *://youtube.com/* | *://*.youtube.com/* | *://youtu.be/* | *://*.youtube-nocookie.com/*)
+        pipe "$@"
+        status=$? ;;
+    *)
+        mpv "$@" --script-opts=ytdl_hook-ytdl_path="$ytdlp" -- "$url"
+        status=$?
+        # 2: the file could not be loaded (no video found, or refused).
+        if [ $status -eq 2 ]; then
+            pipe "$@"
+            status=$?
+        fi ;;
+esac
+if [ $status -ne 0 ] && [ $status -ne 4 ]; then
+    echo "Playback ended with an error ($status)."
+    pause
+fi

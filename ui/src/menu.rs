@@ -31,6 +31,8 @@ pub enum Action {
     Copy(String),
     Download(String),
     OpenInApp(String),
+    /// Play the video of a web page in mpv with yt-dlp, in a tetron-wm window.
+    PlayInPlayer(String),
     Back,
     Forward,
     Reload,
@@ -63,6 +65,9 @@ impl Menu {
             items.push(("Copy link address".into(), Action::Copy(link.clone())));
             items.push(("Save link to Downloads".into(), Action::Download(link.clone())));
             items.push(("Open link in default app".into(), Action::OpenInApp(link.clone())));
+            if is_web(link) {
+                items.push(("Play link in video player".into(), Action::PlayInPlayer(link.clone())));
+            }
         }
         if let Some(image) = &target.image {
             let what = if target.kind == KIND_MEDIA { if target.media_flags & MEDIA_VIDEO != 0 { "video" } else { "audio" } } else { "image" };
@@ -73,6 +78,11 @@ impl Menu {
                 items.push((play.into(), Action::Media(0)));
                 items.push((mute.into(), Action::Media(1)));
                 items.push((controls.into(), Action::Media(2)));
+                // The page, not the video's source: a site's player streams
+                // into a blob: address no other program can open.
+                if target.media_flags & MEDIA_VIDEO != 0 && is_web(page_url) {
+                    items.push(("Play page in video player".into(), Action::PlayInPlayer(page_url.to_owned())));
+                }
             }
             items.push((format!("Open {what} in new tab"), Action::OpenTab(image.clone())));
             items.push((format!("Copy {what} address"), Action::Copy(image.clone())));
@@ -92,6 +102,9 @@ impl Menu {
             items.push(("Bookmark this page".into(), Action::Bookmark));
             items.push(("Copy page address".into(), Action::Copy(page_url.to_owned())));
             items.push(("Open page in default app".into(), Action::OpenInApp(page_url.to_owned())));
+            if is_web(page_url) {
+                items.push(("Play page in video player".into(), Action::PlayInPlayer(page_url.to_owned())));
+            }
         }
         items
     }
@@ -194,6 +207,40 @@ pub fn osc52(text: &str) -> String {
     out
 }
 
+fn is_web(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
+}
+
+/// The command that plays `url` in a new tetron-wm window: the
+/// tetron-ladybird-play script beside the binary (or on PATH).
+pub fn player_command(url: &str, exe_dir: Option<&std::path::Path>) -> Vec<String> {
+    let script = exe_dir
+        .map(|d| d.join("tetron-ladybird-play"))
+        .filter(|p| p.is_file())
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "tetron-ladybird-play".to_owned());
+    vec!["tetron-wm".into(), "launch".into(), script, url.to_owned()]
+}
+
+/// Play `url` in mpv in a new tetron-wm window (USER: window only, so
+/// outside tetron-wm this says so instead).
+pub fn play_in_player(url: &str) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+    if std::env::var_os("TETRON_WM_ACTIVE").is_none() {
+        return Err("Play in video player works inside tetron-wm".into());
+    }
+    let exe = std::env::current_exe().ok();
+    let cmd = player_command(url, exe.as_deref().and_then(|e| e.parent()));
+    Command::new(&cmd[0])
+        .args(&cmd[1..])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("tetron-wm launch: {e}"))
+}
+
 /// Open `url` in the system's default application, detached.
 pub fn open_in_app(url: &str) -> Result<(), String> {
     use std::process::{Command, Stdio};
@@ -217,6 +264,31 @@ mod tests {
         let items = Menu::build(&target, "https://page/", true, false);
         assert_eq!(items[0], ("Open link in new tab".into(), Action::OpenTab("https://a/".into())));
         assert!(items.iter().all(|(_, a)| *a != Action::Back), "page entries only off links");
+    }
+
+    #[test]
+    fn play_in_video_player_for_web_links_pages_and_videos() {
+        let play = |items: &[(String, Action)]| items.iter().find(|(l, _)| l.contains("video player")).map(|(_, a)| a.clone());
+        let link = Target { kind: 1, link: Some("https://v/watch?x".into()), ..Default::default() };
+        assert_eq!(play(&Menu::build(&link, "https://page/", false, false)), Some(Action::PlayInPlayer("https://v/watch?x".into())));
+        let mail = Target { kind: 1, link: Some("mailto:a@b".into()), ..Default::default() };
+        assert_eq!(play(&Menu::build(&mail, "https://page/", false, false)), None);
+        assert_eq!(play(&Menu::build(&Target::default(), "https://page/", false, false)), Some(Action::PlayInPlayer("https://page/".into())));
+        assert_eq!(play(&Menu::build(&Target::default(), "about:blank", false, false)), None);
+        // A video plays the page: its own source is a blob: address.
+        let video = Target { kind: KIND_MEDIA, image: Some("blob:https://page/1".into()), media_flags: MEDIA_VIDEO, ..Default::default() };
+        assert_eq!(play(&Menu::build(&video, "https://page/", false, false)), Some(Action::PlayInPlayer("https://page/".into())));
+    }
+
+    #[test]
+    fn the_player_runs_the_script_beside_the_binary_in_a_tetron_wm_window() {
+        let dir = std::env::temp_dir().join(format!("tlb-play-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(player_command("https://v/", Some(&dir)), ["tetron-wm", "launch", "tetron-ladybird-play", "https://v/"]);
+        std::fs::write(dir.join("tetron-ladybird-play"), "").unwrap();
+        let cmd = player_command("https://v/", Some(&dir));
+        assert_eq!(cmd[2], dir.join("tetron-ladybird-play").to_string_lossy());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
