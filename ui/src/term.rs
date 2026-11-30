@@ -62,6 +62,23 @@ impl Graphics {
     }
 }
 
+/// Where the menu's images/cells choice is kept: one word, kitty or cells.
+pub fn images_choice_path() -> Option<std::path::PathBuf> {
+    crate::bookmarks::config_dir().map(|dir| dir.join("tetron-ladybird").join("images"))
+}
+
+/// The saved images/cells choice, if any.
+pub fn saved_images_choice() -> Option<Graphics> {
+    Graphics::parse(std::fs::read_to_string(images_choice_path()?).ok()?.trim())
+}
+
+pub fn save_images_choice(path: &std::path::Path, word: &str) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(path, format!("{word}\n")).map_err(|e| e.to_string())
+}
+
 /// Whether `TERM_PROGRAM` or `TERM` names a terminal with Kitty graphics
 /// (the same list as tetron-wm `known_graphics_terminal`).
 pub fn known_graphics_terminal(term_program: &str, term: &str) -> bool {

@@ -143,6 +143,10 @@ pub struct App {
     /// Largest paint scale (TETRON_LADYBIRD_MAX_SCALE): the frame costs
     /// scale squared more pixels to paint.
     max_scale: u32,
+    /// The terminal can show Kitty images (the menu offers the switch).
+    images_available: bool,
+    /// Where the switch saves its choice (None: not saved, as in tests).
+    images_choice: Option<std::path::PathBuf>,
     editor: Option<Editor>,
     notice: Option<(String, Instant)>,
     /// Hit areas from the last render: row, columns start..end.
@@ -175,6 +179,8 @@ impl App {
             media: Vec::new(),
             graphics: Graphics::Cells,
             max_scale: 4,
+            images_available: false,
+            images_choice: None,
             editor: None,
             notice: None,
             buttons: Vec::new(),
@@ -303,9 +309,33 @@ impl App {
         self.send(Msg { kind: kind::ACTIVATE_TAB, tab, ..Default::default() });
     }
 
-    pub fn set_graphics(&mut self, graphics: Graphics, max_scale: u32) {
+    /// `available`: the terminal can show Kitty images, so the page menu
+    /// offers the switch between images and cells.
+    pub fn set_graphics(&mut self, graphics: Graphics, max_scale: u32, available: bool) {
         self.graphics = graphics;
         self.max_scale = max_scale.max(1);
+        self.images_available = available;
+    }
+
+    pub fn set_images_choice_path(&mut self, path: Option<std::path::PathBuf>) {
+        self.images_choice = path;
+    }
+
+    /// Kitty images <-> cells: saved for the next start, and the engine paints
+    /// at the new scale (a resize message makes it read the viewport again).
+    fn toggle_images(&mut self) {
+        self.graphics = if self.graphics == Graphics::Kitty { Graphics::Cells } else { Graphics::Kitty };
+        let word = if self.graphics == Graphics::Kitty { "kitty" } else { "cells" };
+        self.send(Msg { kind: kind::RESIZE, ..Default::default() });
+        let what = if self.graphics == Graphics::Kitty { "pictures as images" } else { "pictures as cells" };
+        let note = match &self.images_choice {
+            Some(path) => match crate::term::save_images_choice(path, word) {
+                Ok(()) => format!("{what} (saved)"),
+                Err(e) => format!("{what} (not saved: {e})"),
+            },
+            None => what.to_owned(),
+        };
+        self.set_notice(note);
     }
 
     pub fn graphics(&self) -> Graphics {
@@ -396,7 +426,12 @@ impl App {
             return;
         }
         let page = self.page();
-        let items = Menu::build(&target, &page.url, page.can_go_back, page.can_go_forward);
+        let mut items = Menu::build(&target, &page.url, page.can_go_back, page.can_go_forward);
+        // On the page, a picture or a video (not a link): images or cells.
+        if self.images_available && target.link.is_none() {
+            let label = if self.graphics == Graphics::Kitty { "Show pictures as cells" } else { "Show pictures as images" };
+            items.push((label.into(), Action::ToggleImages));
+        }
         if items.is_empty() {
             return;
         }
@@ -422,6 +457,7 @@ impl App {
                 Ok(()) => self.set_notice(format!("opened in default app: {url}")),
                 Err(e) => self.set_notice(e),
             },
+            Action::ToggleImages => self.toggle_images(),
             Action::PlayInPlayer(url) => match menu::play_in_player(&url) {
                 Ok(()) => self.set_notice(format!("playing in video player: {url}")),
                 Err(e) => self.set_notice(e),
@@ -847,23 +883,23 @@ mod tests {
         // 7 x 14 pixel cells (VTium on the ThinkpadP1): scale 4 (14 / 4 rounded).
         let mut app = App::new(TermSize { cols: 100, rows: 30, width_px: 700, height_px: 420 }, "https://example.org/");
         let (_, _, cells_ratio) = app.viewport();
-        app.set_graphics(Graphics::Kitty, 4);
+        app.set_graphics(Graphics::Kitty, 4, true);
         assert_eq!(app.scale(), 4);
         assert_eq!(app.cell_px(), (8, 16));
         let (w, h, ratio) = app.viewport();
         assert_eq!((w, h), (800, 27 * 16));
         // Same CSS width, so the page lays out the same: only paint resolution grows.
         assert!(((w as f64 / ratio) - (200.0 / cells_ratio)).abs() < 1e-6);
-        app.set_graphics(Graphics::Kitty, 2);
+        app.set_graphics(Graphics::Kitty, 2, true);
         assert_eq!(app.scale(), 2, "capped");
-        app.set_graphics(Graphics::Cells, 4);
+        app.set_graphics(Graphics::Cells, 4, true);
         assert_eq!(app.scale(), 1);
     }
 
     #[test]
     fn kitty_scale_maps_clicks() {
         let mut app = app();
-        app.set_graphics(Graphics::Kitty, 4);
+        app.set_graphics(Graphics::Kitty, 4, true);
         // 8 x 16 cells: scale 4, 8 x 16 device pixels per cell.
         app.handle(Input::Mouse { kind: MouseKind::Down, button: 1, col: 10, row: 5, mods: 0 });
         let msg = app.take_messages().into_iter().find(|m| m.kind == kind::MOUSE_DOWN).unwrap();
@@ -1046,5 +1082,49 @@ mod tab_tests {
         assert!(app.frame.is_none());
         app.set_frame(1, Frame { width: 1, height: 1, pixels: vec![0; 4], seq: 1 });
         assert!(app.frame.is_none(), "frames of other tabs are ignored");
+    }
+}
+
+#[cfg(test)]
+mod images_switch_tests {
+    use super::*;
+
+    fn app(graphics: Graphics, available: bool) -> App {
+        let mut app = App::new(TermSize { cols: 80, rows: 24, width_px: 640, height_px: 384 }, "https://example.org/");
+        app.tab_opened(1, true);
+        app.set_page_state(1, "https://example.org/".into(), "Example".into(), false, false, false);
+        app.set_graphics(graphics, 4, available);
+        app
+    }
+
+    fn switch_entry(app: &mut App) -> Option<String> {
+        app.context_menu(1, 10, 10, Target::default());
+        let menu = app.menu.take()?;
+        menu.items.iter().find(|(_, a)| *a == Action::ToggleImages).map(|(l, _)| l.clone())
+    }
+
+    #[test]
+    fn the_page_menu_switches_images_and_cells_and_saves_the_choice() {
+        let mut app = app(Graphics::Kitty, true);
+        assert_eq!(switch_entry(&mut app).as_deref(), Some("Show pictures as cells"));
+        let dir = std::env::temp_dir().join(format!("tlb-images-{}", std::process::id()));
+        app.set_images_choice_path(Some(dir.join("images")));
+        app.take_messages();
+        let kitty_viewport = app.viewport();
+        app.run(Action::ToggleImages);
+        assert_eq!(app.graphics(), Graphics::Cells);
+        assert!(app.take_messages().iter().any(|m| m.kind == kind::RESIZE), "the engine reads the viewport again");
+        assert_ne!(app.viewport(), kitty_viewport, "cells paint at scale 1");
+        assert_eq!(std::fs::read_to_string(dir.join("images")).unwrap(), "cells\n");
+        assert_eq!(switch_entry(&mut app).as_deref(), Some("Show pictures as images"));
+        app.run(Action::ToggleImages);
+        assert_eq!(std::fs::read_to_string(dir.join("images")).unwrap(), "kitty\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn no_switch_where_the_terminal_has_no_kitty_images() {
+        let mut app = app(Graphics::Cells, false);
+        assert_eq!(switch_entry(&mut app), None);
     }
 }
