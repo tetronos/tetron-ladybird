@@ -10,6 +10,7 @@
 
 #include <LibCore/Timer.h>
 #include <LibWebView/AccessibilityTreeManager.h>
+#include <LibWebCommon/WebView/Debugger.h>
 #include <LibWebView/HeadlessWebView.h>
 
 #include "tetron_ui.h"
@@ -53,6 +54,19 @@ private:
     void schedule_text_request();
     void send_text();
 
+    // Device pixels per terminal cell (2 x 4, or more with Kitty graphics).
+    struct CellPixels {
+        int width;
+        int height;
+    };
+    CellPixels cell_pixels() const;
+
+    // Pictures (Kitty graphics): asked from the page with each frame's text.
+    void request_media();
+    void take_media(WebView::DebuggerValue const&);
+    void send_media();
+    void deliver_when_ready();
+
     Browser& m_browser;
     tetron_ui* m_ui { nullptr };
     u32 m_id { 0 };
@@ -80,6 +94,13 @@ private:
     Optional<Frame> m_waiting_frame;  // text asked for, sent with the answer
     u32 m_last_frame_hash { 0 };
     bool m_tree_in_flight { false };
+    struct Media {
+        i32 x, y, w, h; // CSS pixels, viewport
+        u32 kind;
+        u32 id;
+    };
+    Vector<Media> m_media;
+    bool m_media_in_flight { false };
     RefPtr<Core::Timer> m_frame_timeout;
 };
 

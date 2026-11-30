@@ -60,6 +60,12 @@ impl Painter {
         self.foreground_code = None;
     }
 
+    /// Append raw escape sequences (Kitty graphics); they move the cursor.
+    pub fn raw(&mut self, bytes: &[u8]) {
+        self.buffer.extend_from_slice(bytes);
+        self.cursor = None;
+    }
+
     pub fn end(&mut self, cursor: Option<Point>) -> io::Result<()> {
         if let Some(cursor) = cursor {
             write!(

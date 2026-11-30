@@ -118,6 +118,15 @@ int tetron_ui_poll(tetron_ui*, tetron_msg* out);
 /* The page size in device pixels and the device pixel ratio to lay it out with. */
 void tetron_ui_viewport(tetron_ui*, uint32_t* width, uint32_t* height, double* device_pixel_ratio);
 
+/* Device pixels per terminal cell: 2 x 4 for cells, a multiple of it when
+ * page pictures are shown as Kitty images (the frame then has about the
+ * terminal's resolution). Changes with the viewport. */
+void tetron_ui_cell_pixels(tetron_ui*, uint32_t* width, uint32_t* height);
+
+/* Whether the UI shows page pictures as images: the engine then sends their
+ * rects (tetron_ui_page_media) with each frame's text. */
+bool tetron_ui_images(tetron_ui*);
+
 /* The URL to open first (command line or start page). Valid until tetron_ui_stop(). */
 char const* tetron_ui_start_url(tetron_ui*);
 
@@ -164,6 +173,25 @@ enum tetron_text_flag {
 
 /* All visible text of a tab, replacing what was sent before. Copied. */
 void tetron_ui_page_text(tetron_ui*, uint32_t tab, tetron_text_char const* chars, uint32_t count);
+
+/* A picture on the page: img, video, canvas or svg, in page device pixels
+ * (unclipped: the UI clips to the page area). */
+enum tetron_media_kind {
+    TETRON_MEDIA_KIND_IMAGE = 0,
+    TETRON_MEDIA_KIND_VIDEO = 1,
+    TETRON_MEDIA_KIND_CANVAS = 2,
+    TETRON_MEDIA_KIND_SVG = 3,
+};
+
+typedef struct {
+    int32_t x, y, w, h;
+    uint32_t kind; /* tetron_media_kind */
+    uint32_t id;   /* stable per element for the life of a document */
+} tetron_media_rect;
+
+/* All pictures of a tab, replacing what was sent before. Copied. Sent just
+ * before tetron_ui_page_text, for the same frame. */
+void tetron_ui_page_media(tetron_ui*, uint32_t tab, tetron_media_rect const* rects, uint32_t count);
 
 /* A context menu the page asked for (right click): what is under the mouse.
  * The UI decides what the menu offers. Strings are NULL when absent. */

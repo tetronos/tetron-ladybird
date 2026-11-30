@@ -1,0 +1,271 @@
+//! Page pictures as Kitty images over the cell grid.
+//!
+//! The page stays cells (text as characters); each picture the page reports
+//! (img, video, canvas, svg; `tetron_ui_page_media`) is cropped from the high
+//! resolution frame at whole cells and shown as a Kitty image exactly over
+//! those cells. The crop is what the page painted there, so captions and
+//! overlays the page draws over a picture are in it too.
+//!
+//! Each render compares what should show with what shows: an image whose
+//! pixels and cells are unchanged costs nothing, one that only moved
+//! (scrolling) is placed again without pixel data, one whose pixels changed
+//! (video, animation, a crop at the page edge) is sent again, at most
+//! `max_fps` times a second.
+
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+use crate::output::kitty;
+use crate::screen::Frame;
+
+/// A picture on the page, page device pixels (the frame's).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MediaRect {
+    /// Stable per element for the life of a document.
+    pub id: u32,
+    pub kind: u32,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+/// MediaRect::kind values (tetron_media_kind).
+pub const MEDIA_IMAGE: u32 = 0;
+pub const MEDIA_VIDEO: u32 = 1;
+pub const MEDIA_CANVAS: u32 = 2;
+pub const MEDIA_SVG: u32 = 3;
+
+/// A block of cells: column, row (terminal), columns, rows.
+pub type CellRect = (u32, u32, u32, u32);
+
+/// Where the page is on the terminal and how big a cell is in frame pixels.
+#[derive(Clone, Copy, Debug)]
+pub struct Area {
+    pub top: u32,
+    pub rows: u32,
+    pub cols: u32,
+    pub cell_w: u32,
+    pub cell_h: u32,
+}
+
+/// At most this many pictures at once, so a page of thumbnails can not flood
+/// the terminal; the rest stay cells.
+const MAX_IMAGES: usize = 96;
+
+/// Kitty image ids start here, clear of small ids other programs pick.
+const ID_BASE: u32 = 0x5445_0000;
+
+struct Shown {
+    image: u32,
+    at: CellRect,
+    hash: u64,
+    sent: Instant,
+}
+
+pub struct Images {
+    shown: HashMap<u32, Shown>,
+    pub max_fps: u32,
+}
+
+impl Default for Images {
+    fn default() -> Self {
+        Images { shown: HashMap::new(), max_fps: 24 }
+    }
+}
+
+fn overlaps(a: CellRect, b: CellRect) -> bool {
+    a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3
+}
+
+/// The cells a picture covers, rounded out to whole cells and clipped to the
+/// page area; None when less than 2 x 1 cells stay.
+pub fn cells_of(rect: &MediaRect, area: &Area) -> Option<CellRect> {
+    let (cw, ch) = (area.cell_w as i32, area.cell_h as i32);
+    if rect.w <= 0 || rect.h <= 0 {
+        return None;
+    }
+    let c0 = rect.x.div_euclid(cw).max(0);
+    let r0 = rect.y.div_euclid(ch).max(0);
+    let c1 = ((rect.x + rect.w + cw - 1).div_euclid(cw)).min(area.cols as i32);
+    let r1 = ((rect.y + rect.h + ch - 1).div_euclid(ch)).min(area.rows as i32);
+    if c1 - c0 < 2 || r1 - r0 < 1 {
+        return None;
+    }
+    Some((c0 as u32, area.top + r0 as u32, (c1 - c0) as u32, (r1 - r0) as u32))
+}
+
+/// RGB pixels of a block of cells from a BGRA frame, and their hash (FNV-1a).
+/// Pixels past the frame (a frame from before a resize) are white.
+pub fn crop(frame: &Frame, at: CellRect, area: &Area) -> (Vec<u8>, u32, u32, u64) {
+    let (w, h) = (at.2 * area.cell_w, at.3 * area.cell_h);
+    let (x0, y0) = (at.0 * area.cell_w, (at.1 - area.top) * area.cell_h);
+    let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for y in y0..y0 + h {
+        for x in x0..x0 + w {
+            let px = if x < frame.width && y < frame.height {
+                let i = ((y * frame.width + x) * 4) as usize;
+                [frame.pixels[i + 2], frame.pixels[i + 1], frame.pixels[i]]
+            } else {
+                [255, 255, 255]
+            };
+            for b in px {
+                hash = (hash ^ b as u64).wrapping_mul(0x100_0000_01b3);
+            }
+            rgb.extend_from_slice(&px);
+        }
+    }
+    (rgb, w, h, hash)
+}
+
+impl Images {
+    /// Bring the terminal's images in line with `media` on `frame`, writing
+    /// the commands to `out`. Pictures that overlap a block in `covers` (a
+    /// menu the UI draws over the page) are not shown.
+    pub fn update(&mut self, out: &mut Vec<u8>, frame: &Frame, media: &[MediaRect], area: &Area, covers: &[CellRect]) {
+        let now = Instant::now();
+        let min_gap = Duration::from_millis(1000 / self.max_fps.max(1) as u64);
+        let mut wanted: HashSet<u32> = HashSet::new();
+        let mut taken: HashSet<CellRect> = HashSet::new();
+        for rect in media {
+            if wanted.len() >= MAX_IMAGES {
+                break;
+            }
+            let Some(at) = cells_of(rect, area) else { continue };
+            // The same box twice (a picture and its img): once.
+            if covers.iter().any(|&c| overlaps(c, at)) || !taken.insert(at) || wanted.contains(&rect.id) {
+                continue;
+            }
+            wanted.insert(rect.id);
+            let image = ID_BASE + rect.id % 0xffff;
+            let prev = self.shown.get(&rect.id).map(|s| (s.at, s.hash, s.sent));
+            // Changing pixels (video) wait for their turn; the old picture stays
+            // until then, and the next render picks the newest frame.
+            if let Some((was, _, sent)) = prev {
+                if was == at && now.duration_since(sent) < min_gap {
+                    continue;
+                }
+            }
+            let (rgb, w, h, hash) = crop(frame, at, area);
+            let sent = match prev {
+                Some((was, old, _)) if old == hash && was == at => continue,
+                Some((_, old, sent)) if old == hash => {
+                    kitty::place(out, image, at.0, at.1, at.2, at.3);
+                    sent
+                }
+                _ => {
+                    kitty::transmit(out, image, &rgb, w, h, at.0, at.1, at.2, at.3);
+                    now
+                }
+            };
+            self.shown.insert(rect.id, Shown { image, at, hash, sent });
+        }
+        let gone: Vec<u32> = self.shown.keys().filter(|id| !wanted.contains(id)).copied().collect();
+        for id in gone {
+            if let Some(s) = self.shown.remove(&id) {
+                kitty::delete(out, s.image);
+            }
+        }
+    }
+
+    /// Remove every image (navigation, tab change, mode change).
+    pub fn clear(&mut self, out: &mut Vec<u8>) {
+        for (_, s) in self.shown.drain() {
+            kitty::delete(out, s.image);
+        }
+    }
+
+    /// The terminal dropped its images (a clear screen): forget them.
+    pub fn forget(&mut self) {
+        self.shown.clear();
+    }
+
+    pub fn count(&self) -> usize {
+        self.shown.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn area() -> Area {
+        Area { top: 2, rows: 10, cols: 20, cell_w: 4, cell_h: 8 }
+    }
+
+    fn frame(color: u8) -> Frame {
+        Frame { width: 80, height: 80, pixels: vec![color; 80 * 80 * 4] }
+    }
+
+    fn rect(id: u32, x: i32, y: i32, w: i32, h: i32) -> MediaRect {
+        MediaRect { id, kind: MEDIA_IMAGE, x, y, w, h }
+    }
+
+    #[test]
+    fn cells_round_out_and_clip() {
+        let a = area();
+        assert_eq!(cells_of(&rect(1, 5, 9, 10, 10), &a), Some((1, 3, 3, 2)));
+        assert_eq!(cells_of(&rect(1, -8, -16, 20, 24), &a), Some((0, 2, 3, 1)));
+        assert_eq!(cells_of(&rect(1, 0, 0, 3, 3), &a), None, "smaller than 2 x 1 cells");
+        assert_eq!(cells_of(&rect(1, 0, 200, 40, 40), &a), None, "below the page");
+    }
+
+    #[test]
+    fn crop_is_rgb_at_the_cells() {
+        let a = area();
+        let mut f = frame(0);
+        // Pixel (4, 8) blue in BGRA.
+        let i = (8 * 80 + 4) * 4;
+        f.pixels[i] = 255;
+        let (rgb, w, h, _) = crop(&f, (1, 3, 2, 1), &a);
+        assert_eq!((w, h), (8, 8));
+        assert_eq!(&rgb[0..3], &[0, 0, 255]);
+    }
+
+    #[test]
+    fn send_once_move_without_data_delete_when_gone() {
+        let a = area();
+        let f = frame(100);
+        let mut images = Images::default();
+        let mut out = Vec::new();
+        images.update(&mut out, &f, &[rect(1, 0, 0, 16, 16)], &a, &[]);
+        assert!(String::from_utf8_lossy(&out).contains("a=T"));
+
+        out.clear();
+        images.update(&mut out, &f, &[rect(1, 0, 0, 16, 16)], &a, &[]);
+        assert!(out.is_empty(), "unchanged: nothing sent");
+
+        // Scrolled one row: same pixels (flat frame), placed again.
+        out.clear();
+        images.max_fps = 1000;
+        images.update(&mut out, &f, &[rect(1, 0, 8, 16, 16)], &a, &[]);
+        let text = String::from_utf8_lossy(&out).into_owned();
+        assert!(text.contains("a=p") && !text.contains("a=T"), "{text:?}");
+
+        out.clear();
+        images.update(&mut out, &f, &[], &a, &[]);
+        assert!(String::from_utf8_lossy(&out).contains("a=d,d=I"));
+        assert_eq!(images.count(), 0);
+    }
+
+    #[test]
+    fn covered_pictures_are_hidden() {
+        let a = area();
+        let mut images = Images::default();
+        let mut out = Vec::new();
+        images.update(&mut out, &frame(1), &[rect(1, 0, 0, 16, 16)], &a, &[(2, 3, 5, 5)]);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn changing_pixels_are_rate_limited() {
+        let a = area();
+        let mut images = Images { max_fps: 1, ..Default::default() };
+        let mut out = Vec::new();
+        images.update(&mut out, &frame(1), &[rect(1, 0, 0, 16, 16)], &a, &[]);
+        out.clear();
+        images.update(&mut out, &frame(2), &[rect(1, 0, 0, 16, 16)], &a, &[]);
+        assert!(out.is_empty(), "a new frame within the gap waits");
+    }
+}

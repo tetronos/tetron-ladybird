@@ -41,6 +41,41 @@ impl TermSize {
     }
 }
 
+/// How page pictures reach the terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Graphics {
+    /// Quadrant cells only (kmscon, the Linux console, terminals without graphics).
+    Cells,
+    /// Real pixels through the Kitty graphics protocol (VTium, kitty, Ghostty, WezTerm).
+    Kitty,
+}
+
+impl Graphics {
+    /// `--images` / `TETRON_LADYBIRD_IMAGES` value: auto, kitty or cells.
+    /// None for auto or anything unknown.
+    pub fn parse(value: &str) -> Option<Graphics> {
+        match value {
+            "kitty" => Some(Graphics::Kitty),
+            "cells" | "off" | "none" => Some(Graphics::Cells),
+            _ => None,
+        }
+    }
+}
+
+/// Whether `TERM_PROGRAM` or `TERM` names a terminal with Kitty graphics
+/// (the same list as tetron-wm `known_graphics_terminal`).
+pub fn known_graphics_terminal(term_program: &str, term: &str) -> bool {
+    matches!(term_program, "kitty" | "WezTerm" | "ghostty" | "vtium")
+        || ["ghostty", "kitty", "wezterm", "vtium"].iter().any(|t| term.contains(t))
+}
+
+/// Whether a reply to the probe in `Term::probe_kitty` says yes: a graphics
+/// answer with OK, before or with the device attributes reply.
+fn kitty_reply_ok(reply: &[u8]) -> bool {
+    let has = |n: &[u8]| reply.windows(n.len()).any(|w| w == n);
+    has(b"\x1b_G") && has(b";OK")
+}
+
 impl Term {
     /// Raw mode plus our modes. The input side is the same terminal: stdin.
     pub fn open(fd: RawFd) -> io::Result<Term> {
@@ -72,6 +107,60 @@ impl Term {
         out.flush()?;
 
         Ok(term)
+    }
+
+    /// Ask the terminal whether it does Kitty graphics: a query (`a=q`, no
+    /// image shown) followed by a device attributes request as a sentinel.
+    /// Terminals with Kitty graphics answer the query first; all answer the
+    /// second. Waits at most 300 ms. Inside a tetron-wm window, tetron-wm
+    /// answers when it passes graphics through. Must run before the input
+    /// thread reads stdin.
+    pub fn probe_kitty(&self) -> bool {
+        use std::io::Read;
+        let mut out = self.writer();
+        if out.write_all(b"\x1b_Gi=4294967290,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c").and_then(|_| out.flush()).is_err() {
+            return false;
+        }
+        let start = std::time::Instant::now();
+        let budget = std::time::Duration::from_millis(300);
+        let mut reply = Vec::new();
+        let mut buf = [0u8; 256];
+        while let Some(left) = budget.checked_sub(start.elapsed()) {
+            let mut pfd = libc::pollfd { fd: libc::STDIN_FILENO, events: libc::POLLIN, revents: 0 };
+            if unsafe { libc::poll(&mut pfd, 1, left.as_millis() as libc::c_int) } <= 0 {
+                break;
+            }
+            match io::stdin().lock().read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => reply.extend_from_slice(&buf[..n]),
+            }
+            // The device attributes reply ends the answer: ESC [ ? ... c.
+            if let Some(at) = reply.windows(3).position(|w| w == b"\x1b[?") {
+                if reply[at..].contains(&b'c') {
+                    break;
+                }
+            }
+        }
+        kitty_reply_ok(&reply)
+    }
+
+    /// The graphics mode to use: `forced` (option or environment) if given,
+    /// else Kitty when the terminal names itself or answers the probe, else
+    /// cells. Kitty also needs the cell size in pixels.
+    pub fn graphics(&self, forced: Option<Graphics>) -> Graphics {
+        let size = self.size();
+        if size.width_px == 0 || size.height_px == 0 {
+            return Graphics::Cells;
+        }
+        if let Some(mode) = forced {
+            return mode;
+        }
+        let var = |name| std::env::var(name).unwrap_or_default();
+        if known_graphics_terminal(&var("TERM_PROGRAM"), &var("TERM")) || self.probe_kitty() {
+            Graphics::Kitty
+        } else {
+            Graphics::Cells
+        }
     }
 
     /// A writer on a duplicate of the terminal fd: dropping it closes only the duplicate.
@@ -113,5 +202,34 @@ impl Term {
 impl Drop for Term {
     fn drop(&mut self) {
         self.restore()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn known_terminals() {
+        assert!(known_graphics_terminal("vtium", ""));
+        assert!(known_graphics_terminal("", "xterm-vtium"));
+        assert!(known_graphics_terminal("ghostty", "xterm-ghostty"));
+        assert!(known_graphics_terminal("", "xterm-kitty"));
+        assert!(!known_graphics_terminal("", "xterm-256color"));
+        assert!(!known_graphics_terminal("", "linux"));
+    }
+
+    #[test]
+    fn probe_replies() {
+        assert!(kitty_reply_ok(b"\x1b_Gi=4294967290;OK\x1b\\\x1b[?62;22c"));
+        assert!(!kitty_reply_ok(b"\x1b[?62;4;22c"));
+        assert!(!kitty_reply_ok(b"\x1b_Gi=4294967290;ENOTSUPPORTED:x\x1b\\\x1b[?62c"));
+    }
+
+    #[test]
+    fn mode_names() {
+        assert_eq!(Graphics::parse("kitty"), Some(Graphics::Kitty));
+        assert_eq!(Graphics::parse("cells"), Some(Graphics::Cells));
+        assert_eq!(Graphics::parse("auto"), None);
     }
 }

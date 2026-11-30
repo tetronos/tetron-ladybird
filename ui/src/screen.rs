@@ -13,10 +13,14 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::gfx::{Color, Point};
+use crate::images::{Area, CellRect, Images, MediaRect};
 use crate::output::{Cell, Grapheme, Painter};
 
-/// Device pixels per cell: page frames are rendered at 2 x 4 pixels per cell,
-/// one quadrant block (2 x 2 samples, each the average of 2 rows) per cell.
+/// Device pixels per cell at scale 1: page frames are rendered at 2 x 4
+/// pixels per cell, one quadrant block (2 x 2 samples, each the average of 2
+/// rows) per cell. With Kitty graphics the frame is `scale` times larger in
+/// each direction, so pictures have the terminal's resolution; each quadrant
+/// sample is then the average of a scale x 2 * scale block.
 pub const CELL_W: u32 = 2;
 pub const CELL_H: u32 = 4;
 
@@ -65,14 +69,28 @@ fn distance(a: Color, b: Color) -> i32 {
 pub struct Screen {
     cols: u32,
     rows: u32,
+    /// Frame pixels per cell are CELL_W * scale by CELL_H * scale.
+    scale: u32,
     shown: Vec<Option<Cell>>,
     painter: Painter,
     out: File,
+    images: Images,
+    /// Kitty commands for the next present.
+    graphics: Vec<u8>,
 }
 
 impl Screen {
     pub fn new(out: File) -> io::Result<Screen> {
-        Ok(Screen { cols: 0, rows: 0, shown: Vec::new(), painter: Painter::new(out.try_clone()?), out })
+        Ok(Screen {
+            cols: 0,
+            rows: 0,
+            scale: 1,
+            shown: Vec::new(),
+            painter: Painter::new(out.try_clone()?),
+            out,
+            images: Images::default(),
+            graphics: Vec::new(),
+        })
     }
 
     /// New terminal size: forget what is shown and clear, so everything repaints.
@@ -81,7 +99,40 @@ impl Screen {
         self.rows = rows;
         self.shown = (0..cols * rows).map(|_| None).collect();
         self.painter.reset();
+        // Clearing the screen also removes Kitty placements; free the images.
+        self.images.clear(&mut self.graphics);
+        let _ = self.out.write_all(&std::mem::take(&mut self.graphics));
         let _ = write!(self.out, "\x1b[0m\x1b[2J");
+    }
+
+    pub fn scale(&self) -> u32 {
+        self.scale
+    }
+
+    pub fn set_scale(&mut self, scale: u32) {
+        self.scale = scale.max(1);
+    }
+
+    /// Frame pixels per cell.
+    pub fn cell_px(&self) -> (u32, u32) {
+        (CELL_W * self.scale, CELL_H * self.scale)
+    }
+
+    /// Show `media` from `frame` as Kitty images over rows `top..top + rows`,
+    /// except where a block in `covers` is; sent with the next present.
+    pub fn draw_pictures(&mut self, frame: &Frame, media: &[MediaRect], top: u32, rows: u32, covers: &[CellRect]) {
+        let (cell_w, cell_h) = self.cell_px();
+        let area = Area { top, rows: rows.min(self.rows.saturating_sub(top)), cols: self.cols, cell_w, cell_h };
+        self.images.update(&mut self.graphics, frame, media, &area, covers);
+    }
+
+    /// Remove all pictures with the next present.
+    pub fn clear_pictures(&mut self) {
+        self.images.clear(&mut self.graphics);
+    }
+
+    pub fn set_max_fps(&mut self, fps: u32) {
+        self.images.max_fps = fps;
     }
 
     pub fn cols(&self) -> u32 {
@@ -108,22 +159,35 @@ impl Screen {
     /// Sample `frame` into the cells of rows `top..top + rows` (page area).
     pub fn draw_frame(&self, cells: &mut [Cell], frame: &Frame, top: u32, rows: u32) {
         let (fw, fh) = (frame.width as usize, frame.height as usize);
-        // Clamped pixel read: a frame from before a resize can be smaller.
-        let pixel = |x: usize, y: usize| -> Color {
-            if x >= fw || y >= fh {
-                return Color::new(255, 255, 255);
+        let (cw, ch) = (CELL_W * self.scale, CELL_H * self.scale);
+        // Quadrant sample: the average of a (cw / 2) x (ch / 2) block; pixels
+        // past the frame (a frame from before a resize) are white.
+        let (qw, qh) = ((cw / 2) as usize, (ch / 2) as usize);
+        let sample = |x0: usize, y0: usize| -> Color {
+            let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
+            for y in y0..y0 + qh {
+                for x in x0..x0 + qw {
+                    if x >= fw || y >= fh {
+                        r += 255;
+                        g += 255;
+                        b += 255;
+                        continue;
+                    }
+                    let i = (y * fw + x) * 4;
+                    r += frame.pixels[i + 2] as u32;
+                    g += frame.pixels[i + 1] as u32;
+                    b += frame.pixels[i] as u32;
+                }
             }
-            let i = (y * fw + x) * 4;
-            Color::new(frame.pixels[i + 2], frame.pixels[i + 1], frame.pixels[i])
+            let n = (qw * qh) as u32;
+            Color::new((r / n) as u8, (g / n) as u8, (b / n) as u8)
         };
-        // Each quadrant sample is the average of two pixel rows.
-        let pair = |x: usize, y: usize| pixel(x, y).avg_with(pixel(x, y + 1));
 
         for row in 0..rows.min(self.rows.saturating_sub(top)) {
             for col in 0..self.cols {
-                let (x, y) = ((col * CELL_W) as usize, (row * CELL_H) as usize);
+                let (x, y) = ((col * cw) as usize, (row * ch) as usize);
                 let cell = &mut cells[((top + row) * self.cols + col) as usize];
-                cell.quadrant = (pair(x, y), pair(x + 1, y), pair(x + 1, y + 2), pair(x, y + 2));
+                cell.quadrant = (sample(x, y), sample(x + qw, y), sample(x + qw, y + qh), sample(x, y + qh));
                 cell.grapheme = None;
             }
         }
@@ -150,6 +214,7 @@ impl Screen {
     ///    begins, as on screen, instead of running into it.
     pub fn draw_page_text(&self, cells: &mut [Cell], text: &[TextChar], top: u32, rows: u32) {
         let rows = rows.min(self.rows.saturating_sub(top));
+        let (px_w, px_h) = (CELL_W * self.scale, CELL_H * self.scale);
         let at = |col: u32, row: u32| ((top + row) * self.cols + col) as usize;
         // Cells taken by text drawn so far (page area only).
         let mut taken = vec![false; (rows * self.cols) as usize];
@@ -162,7 +227,7 @@ impl Screen {
                 if ch.text == " " || ch.x < 0 || ch.y + ch.height / 2 < 0 || !seen.insert(ch.run) {
                     continue;
                 }
-                let (col, row) = (ch.x as u32 / CELL_W, (ch.y + ch.height / 2) as u32 / CELL_H);
+                let (col, row) = (ch.x as u32 / px_w, (ch.y + ch.height / 2) as u32 / px_h);
                 run_starts.entry((row, col)).or_insert(ch.run);
             }
         }
@@ -191,7 +256,7 @@ impl Screen {
             if ch.x < 0 || ch.y < 0 {
                 continue;
             }
-            let (col, row) = (ch.x as u32 / CELL_W, (ch.y + ch.height / 2) as u32 / CELL_H);
+            let (col, row) = (ch.x as u32 / px_w, (ch.y + ch.height / 2) as u32 / px_h);
             if col >= self.cols || row >= rows {
                 continue;
             }
@@ -232,20 +297,20 @@ impl Screen {
 
         for (i, ch) in text.iter().enumerate() {
             let middle = ch.y + ch.height / 2;
-            if ch.x < 0 || middle < 0 || (middle as u32 / CELL_H) >= rows {
+            if ch.x < 0 || middle < 0 || (middle as u32 / px_h) >= rows {
                 continue;
             }
 
             // 1. Glyph cells: columns to the next character of the run.
-            let first_col = (ch.x as u32 / CELL_W).min(self.cols - 1);
-            let next_x = text.get(i + 1).filter(|n| n.run == ch.run && n.y == ch.y).map(|n| n.x).unwrap_or(ch.x + CELL_W as i32);
-            let last_col = ((next_x.max(ch.x + 1) - 1) as u32 / CELL_W).clamp(first_col, self.cols - 1);
-            let first_row = (ch.y.max(0) as u32 / CELL_H).min(rows - 1);
-            let last_row = ((ch.y + ch.height - 1).max(0) as u32 / CELL_H).min(rows - 1);
+            let first_col = (ch.x as u32 / px_w).min(self.cols - 1);
+            let next_x = text.get(i + 1).filter(|n| n.run == ch.run && n.y == ch.y).map(|n| n.x).unwrap_or(ch.x + px_w as i32);
+            let last_col = ((next_x.max(ch.x + 1) - 1) as u32 / px_w).clamp(first_col, self.cols - 1);
+            let first_row = (ch.y.max(0) as u32 / px_h).min(rows - 1);
+            let last_row = ((ch.y + ch.height - 1).max(0) as u32 / px_h).min(rows - 1);
 
             // 4 (first part). Placement column, so a run keeps going even
             // past a character that is not drawn.
-            let row = middle as u32 / CELL_H;
+            let row = middle as u32 / px_h;
             // Right-to-left text (glyph x going down) keeps its own positions.
             let col = match last {
                 Some((run, end, r, prev_x)) if run == ch.run && r == row && ch.x >= prev_x => end,
@@ -364,6 +429,7 @@ impl Screen {
     /// shows the text cursor there (URL editing), or hides it.
     pub fn present(&mut self, cells: Vec<Cell>, cursor: Option<Point>) -> io::Result<()> {
         self.painter.begin()?;
+        let graphics = std::mem::take(&mut self.graphics);
         for (i, cell) in cells.into_iter().enumerate() {
             if self.shown.get(i).map_or(false, |shown| shown.as_ref() == Some(&cell)) {
                 continue;
@@ -372,6 +438,9 @@ impl Screen {
             if let Some(slot) = self.shown.get_mut(i) {
                 *slot = Some(cell);
             }
+        }
+        if !graphics.is_empty() {
+            self.painter.raw(&graphics);
         }
         self.painter.end(cursor)
     }

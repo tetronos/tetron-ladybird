@@ -14,8 +14,9 @@ use crate::gfx::{Color, Point};
 use crate::input::{self, Input, Key, MouseKind, ALT, CTRL};
 use crate::bookmarks::Bookmarks;
 use crate::menu::{self, Action, Menu, Target};
+use crate::images::MediaRect;
 use crate::screen::{Frame, Screen, TextChar, CELL_H, CELL_W};
-use crate::term::TermSize;
+use crate::term::{Graphics, TermSize};
 
 /// A message for the engine; mirrors `tetron_msg` in tetron_ui.h.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -135,6 +136,13 @@ pub struct App {
     edit_on_open: bool,
     frame: Option<Frame>,
     text: Vec<TextChar>,
+    /// Pictures on the page (Kitty graphics), with the frame and text.
+    media: Vec<MediaRect>,
+    /// Cells, or Kitty images for page pictures.
+    graphics: Graphics,
+    /// Largest paint scale (TETRON_LADYBIRD_MAX_SCALE): the frame costs
+    /// scale squared more pixels to paint.
+    max_scale: u32,
     editor: Option<Editor>,
     notice: Option<(String, Instant)>,
     /// Hit areas from the last render: row, columns start..end.
@@ -164,6 +172,9 @@ impl App {
             edit_on_open: false,
             frame: None,
             text: Vec::new(),
+            media: Vec::new(),
+            graphics: Graphics::Cells,
+            max_scale: 4,
             editor: None,
             notice: None,
             buttons: Vec::new(),
@@ -221,6 +232,7 @@ impl App {
         // The new tab's frame and text come next; do not show the old ones.
         self.frame = None;
         self.text.clear();
+        self.media.clear();
         // (The first tab keeps the address field open when started blank.)
         if !first {
             self.editor = None;
@@ -291,16 +303,43 @@ impl App {
         self.send(Msg { kind: kind::ACTIVATE_TAB, tab, ..Default::default() });
     }
 
+    pub fn set_graphics(&mut self, graphics: Graphics, max_scale: u32) {
+        self.graphics = graphics;
+        self.max_scale = max_scale.max(1);
+    }
+
+    pub fn graphics(&self) -> Graphics {
+        self.graphics
+    }
+
+    /// Paint scale: 1 for cells (2 x 4 device pixels per cell, one quadrant
+    /// block); with Kitty graphics, the cell height in pixels over CELL_H,
+    /// rounded, so pictures come out at about the terminal's resolution
+    /// (3 on a 7 x 14 cell gives 6 x 12 pixels per cell, 4 on 8 x 16).
+    pub fn scale(&self) -> u32 {
+        if self.graphics != Graphics::Kitty {
+            return 1;
+        }
+        let (_, cell_h) = self.size.cell_px();
+        ((cell_h / CELL_H as f64).round() as u32).clamp(1, self.max_scale)
+    }
+
+    /// Device pixels per cell.
+    pub fn cell_px(&self) -> (u32, u32) {
+        (CELL_W * self.scale(), CELL_H * self.scale())
+    }
+
     /// Page size in device pixels and the device pixel ratio for the engine.
     ///
-    /// The page is rendered at 2 x 4 device pixels per cell (one quadrant block),
-    /// and laid out as if a cell were as wide as a real terminal cell in CSS
-    /// pixels (divided by zoom). So text wraps where it would on a desktop
-    /// browser window of the terminal's pixel size.
+    /// The page is rendered at cell_px() device pixels per cell and laid out
+    /// as if a cell were as wide as a real terminal cell in CSS pixels
+    /// (divided by zoom). So text wraps where it would on a desktop browser
+    /// window of the terminal's pixel size, whatever the scale.
     pub fn viewport(&self) -> (u32, u32, f64) {
         let (cell_w, _) = self.size.cell_px();
-        let ratio = CELL_W as f64 * self.zoom / cell_w;
-        (self.size.cols * CELL_W, self.page_rows() * CELL_H, ratio)
+        let (px_w, px_h) = self.cell_px();
+        let ratio = px_w as f64 * self.zoom / cell_w;
+        (self.size.cols * px_w, self.page_rows() * px_h, ratio)
     }
 
     pub fn take_messages(&mut self) -> Vec<Msg> {
@@ -325,6 +364,12 @@ impl App {
     pub fn set_text(&mut self, tab: u32, text: Vec<TextChar>) {
         if tab == self.active {
             self.text = text
+        }
+    }
+
+    pub fn set_media(&mut self, tab: u32, media: Vec<MediaRect>) {
+        if tab == self.active {
+            self.media = media
         }
     }
 
@@ -355,8 +400,9 @@ impl App {
         if items.is_empty() {
             return;
         }
-        let col = (x.max(0) as u32) / CELL_W;
-        let row = (y.max(0) as u32) / CELL_H + PAGE_TOP;
+        let (px_w, px_h) = self.cell_px();
+        let col = (x.max(0) as u32) / px_w;
+        let row = (y.max(0) as u32) / px_h + PAGE_TOP;
         self.menu = Some(Menu::new(items, col + 1, row + 1, self.size.cols, self.size.rows - 1, PAGE_TOP));
     }
 
@@ -441,7 +487,8 @@ impl App {
     /// Page device pixel position of the middle of a terminal cell.
     fn page_px(&self, col: u32, row: u32) -> (i32, i32) {
         let row = row.saturating_sub(PAGE_TOP);
-        ((col * CELL_W + CELL_W / 2) as i32, (row * CELL_H + CELL_H / 2) as i32)
+        let (px_w, px_h) = self.cell_px();
+        ((col * px_w + px_w / 2) as i32, (row * px_h + px_h / 2) as i32)
     }
 
     fn in_page(&self, row: u32) -> bool {
@@ -459,10 +506,11 @@ impl App {
             Input::Wheel { col, row, dx, dy, mods } => {
                 if self.in_page(row) {
                     // Ladybird reads wheel deltas in CSS pixels: a cell row is
-                    // CELL_H device pixels, CELL_H / ratio CSS pixels.
+                    // px_h device pixels, px_h / ratio CSS pixels.
                     let (x, y) = self.page_px(col, row);
                     let (_, _, ratio) = self.viewport();
-                    let step = (WHEEL_ROWS * CELL_H as f64 / ratio).round() as i32;
+                    let (_, px_h) = self.cell_px();
+                    let step = (WHEEL_ROWS * px_h as f64 / ratio).round() as i32;
                     self.send(Msg { kind: kind::WHEEL, x, y, a: dx * step, b: dy * step, modifiers: mods, ..Default::default() });
                 }
             }
@@ -649,11 +697,25 @@ impl App {
         if screen.cols() != self.size.cols || screen.rows() != self.size.rows {
             screen.resize(self.size.cols, self.size.rows);
         }
+        if screen.scale() != self.scale() {
+            screen.set_scale(self.scale());
+        }
         let cols = self.size.cols;
         let mut cells = screen.blank(Color::new(255, 255, 255));
 
         if let Some(frame) = &self.frame {
             screen.draw_frame(&mut cells, frame, PAGE_TOP, self.page_rows());
+        }
+        // Pictures: only from a frame of the scale they were measured at
+        // (a frame from before a resize or zoom has other pixels per cell).
+        let (px_w, _) = self.cell_px();
+        let frame_fits = self.frame.as_ref().map_or(false, |f| f.width == self.size.cols * px_w);
+        match &self.frame {
+            Some(frame) if self.graphics == Graphics::Kitty && frame_fits => {
+                let covers: Vec<_> = self.menu.iter().map(|m| (m.col, m.row, m.size().0, m.size().1)).collect();
+                screen.draw_pictures(frame, &self.media, PAGE_TOP, self.page_rows(), &covers);
+            }
+            _ => screen.clear_pictures(),
         }
         screen.draw_page_text(&mut cells, &self.text, PAGE_TOP, self.page_rows());
         self.buttons.clear();
@@ -772,6 +834,34 @@ mod tests {
         let (w, h, ratio) = app().viewport();
         assert_eq!((w, h), (160, 84));
         assert!((ratio - 0.25).abs() < 1e-9, "8 px cells: a cell is 8 CSS px drawn as 2 device px");
+    }
+
+    #[test]
+    fn kitty_scale_keeps_the_layout() {
+        // 7 x 14 pixel cells (VTium on the ThinkpadP1): scale 4 (14 / 4 rounded).
+        let mut app = App::new(TermSize { cols: 100, rows: 30, width_px: 700, height_px: 420 }, "https://example.org/");
+        let (_, _, cells_ratio) = app.viewport();
+        app.set_graphics(Graphics::Kitty, 4);
+        assert_eq!(app.scale(), 4);
+        assert_eq!(app.cell_px(), (8, 16));
+        let (w, h, ratio) = app.viewport();
+        assert_eq!((w, h), (800, 27 * 16));
+        // Same CSS width, so the page lays out the same: only paint resolution grows.
+        assert!(((w as f64 / ratio) - (200.0 / cells_ratio)).abs() < 1e-6);
+        app.set_graphics(Graphics::Kitty, 2);
+        assert_eq!(app.scale(), 2, "capped");
+        app.set_graphics(Graphics::Cells, 4);
+        assert_eq!(app.scale(), 1);
+    }
+
+    #[test]
+    fn kitty_scale_maps_clicks() {
+        let mut app = app();
+        app.set_graphics(Graphics::Kitty, 4);
+        // 8 x 16 cells: scale 4, 8 x 16 device pixels per cell.
+        app.handle(Input::Mouse { kind: MouseKind::Down, button: 1, col: 10, row: 5, mods: 0 });
+        let msg = app.take_messages().into_iter().find(|m| m.kind == kind::MOUSE_DOWN).unwrap();
+        assert_eq!((msg.x, msg.y), (10 * 8 + 4, 3 * 16 + 8));
     }
 
     #[test]

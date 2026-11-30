@@ -29,8 +29,9 @@ tetron-ladybird --help
 - **Copy the address:** right click the address field for Copy address or Copy as Markdown link (`[Page title](url)`, for documents); in the field Ctrl+C copies and Ctrl+X cuts.
 - **Copy** uses OSC 52, so it reaches the clipboard over SSH and in tetron-wm.
 - **Links for other programs** (magnet:, mailto:) open in the default application.
+- **Pictures and video as real pixels** on terminals with Kitty graphics (VTium, kitty, Ghostty, WezTerm, and inside a tetron-wm window on them): page text stays as characters, and each image, video, canvas and SVG shows at the terminal's resolution over its cells. Found automatically; `--images=kitty` or `--images=cells` (or `TETRON_LADYBIRD_IMAGES`) decides instead. Other terminals (kmscon, the Linux console) show pictures as cells. `TETRON_LADYBIRD_VIDEO_FPS` (default 24) caps how often a moving picture is sent; `TETRON_LADYBIRD_MAX_SCALE` (default 4) caps the paint resolution, which costs CPU.
 
-Known limits: text inside iframes is not shown as text (for example some cookie dialogs); the engine is pre-alpha, so some sites break.
+Known limits: text inside iframes is not shown as text (for example some cookie dialogs); pictures inside iframes and CSS background pictures from stylesheets stay cells; the engine is pre-alpha, so some sites break.
 
 ## Build
 

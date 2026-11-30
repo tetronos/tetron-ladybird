@@ -18,7 +18,7 @@ use crate::app::{App, Msg};
 use crate::input::{Input, Parser};
 use crate::gfx::Color;
 use crate::screen::{Frame, Screen, TextChar};
-use crate::term::Term;
+use crate::term::{Graphics, Term};
 use crate::utils::log;
 
 #[repr(C)]
@@ -47,6 +47,16 @@ pub struct CTextChar {
 
 const NO_BG: u32 = 0xFF00_0000;
 
+#[repr(C)]
+pub struct CMediaRect {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    kind: u32,
+    id: u32,
+}
+
 fn rgb(value: u32) -> Color {
     Color::new((value >> 16) as u8, (value >> 8) as u8, value as u8)
 }
@@ -55,6 +65,7 @@ enum Event {
     Input(Vec<Input>),
     Frame(u32, Frame),
     Text(u32, Vec<TextChar>),
+    Media(u32, Vec<crate::images::MediaRect>),
     PageState { tab: u32, url: String, title: String, loading: bool, back: bool, forward: bool },
     TabOpened(u32, bool),
     TabActivated(u32),
@@ -69,6 +80,8 @@ enum Event {
 struct Shared {
     outbox: Mutex<Vec<Msg>>,
     viewport: Mutex<(u32, u32, f64)>,
+    /// Device pixels per cell, for the engine's cell font stylesheet.
+    cell_px: Mutex<(u32, u32)>,
 }
 
 pub struct TetronUi {
@@ -77,6 +90,8 @@ pub struct TetronUi {
     ui_thread: Option<JoinHandle<()>>,
     start_url: CString,
     cell_fonts: bool,
+    /// Kitty graphics: the engine sends picture rects.
+    images: bool,
     /// Text of the message last returned by tetron_ui_poll, kept alive until the next poll.
     last_text: Option<CString>,
 }
@@ -86,6 +101,11 @@ fn str_arg(s: *const c_char) -> Option<String> {
         return None;
     }
     Some(unsafe { CStr::from_ptr(s) }.to_string_lossy().into_owned())
+}
+
+/// `--name=VALUE` from the arguments.
+fn option<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    args.iter().find_map(|a| a.strip_prefix(name).and_then(|rest| rest.strip_prefix('=')))
 }
 
 /// The first argument that is not an option is the URL to open; none means
@@ -137,6 +157,8 @@ pub extern "C" fn tetron_ui_cli(argc: c_int, argv: *const *const c_char) -> c_in
              A web browser for the terminal, built on the Ladybird engine.\n\n\
              Options:\n  \
              --no-cell-fonts            keep the pages' own fonts (text then fits the cells less well)\n  \
+             --images=auto|kitty|cells  page pictures and video as real pixels (Kitty graphics: VTium,\n  \
+                                        kitty, Ghostty, WezTerm) or as cells; auto asks the terminal\n  \
              --import-bookmarks FILE    add the bookmarks of a bookmarks.html (any browser's export)\n  \
              --export-bookmarks FILE    write the bookmarks as bookmarks.html\n  \
              -V, --version              print the version\n  \
@@ -212,9 +234,22 @@ pub extern "C" fn tetron_ui_start(terminal_fd: c_int, wake_fd: c_int, argc: c_in
         }
     };
 
+    // Graphics: TETRON_LADYBIRD_IMAGES, else --images=, else auto.
+    let env = |name| std::env::var(name).ok();
+    let forced = env("TETRON_LADYBIRD_IMAGES").or_else(|| option(&args, "--images").map(str::to_owned)).and_then(|v| Graphics::parse(&v));
+    let graphics = term.graphics(forced);
+    let max_scale = env("TETRON_LADYBIRD_MAX_SCALE").and_then(|v| v.parse().ok()).unwrap_or(4);
+    log::warning!("graphics: {graphics:?}, cell {:?} px", term.size().cell_px());
+
     let mut app = App::new(term.size(), &url);
+    app.set_graphics(graphics, max_scale);
     app.set_bookmarks(load_bookmarks(), crate::bookmarks::default_path(), start_page);
-    let shared = Arc::new(Shared { outbox: Mutex::new(Vec::new()), viewport: Mutex::new(app.viewport()) });
+    let shared =
+        Arc::new(Shared { outbox: Mutex::new(Vec::new()), viewport: Mutex::new(app.viewport()), cell_px: Mutex::new(app.cell_px()) });
+    let mut screen = screen;
+    if let Some(fps) = env("TETRON_LADYBIRD_VIDEO_FPS").and_then(|v| v.parse().ok()) {
+        screen.set_max_fps(fps);
+    }
     let (sender, receiver) = channel::<Event>();
 
     // Input thread: blocking reads of the terminal. It stays blocked in read()
@@ -242,7 +277,6 @@ pub extern "C" fn tetron_ui_start(terminal_fd: c_int, wake_fd: c_int, argc: c_in
     // let notices expire.
     let ui_shared = shared.clone();
     let ui_thread = thread::spawn(move || {
-        let mut screen = screen;
         let mut term = term;
         let mut size = term.size();
         let wake = |shared: &Shared, app: &mut App| {
@@ -269,6 +303,7 @@ pub extern "C" fn tetron_ui_start(terminal_fd: c_int, wake_fd: c_int, argc: c_in
                     Event::Input(inputs) => inputs.into_iter().for_each(|input| app.handle(input)),
                     Event::Frame(tab, frame) => app.set_frame(tab, frame),
                     Event::Text(tab, text) => app.set_text(tab, text),
+                    Event::Media(tab, media) => app.set_media(tab, media),
                     Event::PageState { tab, url, title, loading, back, forward } => app.set_page_state(tab, url, title, loading, back, forward),
                     Event::TabOpened(tab, active) => app.tab_opened(tab, active),
                     Event::TabActivated(tab) => app.tab_activated(tab),
@@ -287,6 +322,7 @@ pub extern "C" fn tetron_ui_start(terminal_fd: c_int, wake_fd: c_int, argc: c_in
                 size = new_size;
                 app.resize(size);
                 *ui_shared.viewport.lock().unwrap() = app.viewport();
+                *ui_shared.cell_px.lock().unwrap() = app.cell_px();
             }
             if let Err(error) = app.render(&mut screen) {
                 log::error!("render: {error}");
@@ -305,6 +341,7 @@ pub extern "C" fn tetron_ui_start(terminal_fd: c_int, wake_fd: c_int, argc: c_in
         ui_thread: Some(ui_thread),
         start_url: CString::new(url).unwrap_or_default(),
         cell_fonts: !args.iter().any(|a| a == "--no-cell-fonts"),
+        images: graphics == Graphics::Kitty,
         last_text: None,
     }))
 }
@@ -364,6 +401,29 @@ pub extern "C" fn tetron_ui_viewport(ptr: *mut TetronUi, width: *mut u32, height
         *height = h;
         *ratio = r;
     }
+}
+
+#[no_mangle]
+pub extern "C" fn tetron_ui_cell_pixels(ptr: *mut TetronUi, width: *mut u32, height: *mut u32) {
+    let Some(ui) = ui(ptr) else { return };
+    let (w, h) = *ui.shared.cell_px.lock().unwrap();
+    unsafe {
+        *width = w;
+        *height = h;
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn tetron_ui_images(ptr: *mut TetronUi) -> bool {
+    ui(ptr).map_or(false, |ui| ui.images)
+}
+
+#[no_mangle]
+pub extern "C" fn tetron_ui_page_media(ptr: *mut TetronUi, tab: u32, rects: *const CMediaRect, count: u32) {
+    let Some(ui) = ui(ptr) else { return };
+    let rects = if rects.is_null() || count == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(rects, count as usize) } };
+    let media = rects.iter().map(|r| crate::images::MediaRect { id: r.id, kind: r.kind, x: r.x, y: r.y, w: r.w, h: r.h }).collect();
+    send(ui, Event::Media(tab, media));
 }
 
 #[no_mangle]

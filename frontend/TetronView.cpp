@@ -109,12 +109,9 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
         m_tree.update_tree(move(nodes), sequence);
         // The frame that was waiting for this text goes out with it.
         m_tree_in_flight = false;
-        m_frame_timeout->stop();
-        deliver_frame();
-        send_text();
-        if (m_newest_frame.has_value())
-            request_text_for_frame();
+        deliver_when_ready();
     };
+    on_received_js_console_result = [this](WebView::DebuggerValue result) { take_media(result); };
     on_accessibility_tree_changed = [this](u64 base_sequence, u64 sequence, WebView::AccessibilityTreeDelta delta) {
         if (m_whole_tree_pending)
             return;
@@ -140,6 +137,8 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
     // A frame does not wait for its text longer than this.
     m_frame_timeout = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(200), [this] {
         trace("frame timeout"sv);
+        // A page too busy to answer the media script does not hold frames back.
+        m_media_in_flight = false;
         deliver_frame();
     });
     on_link_hover = [this](URL::URL const& url) {
@@ -175,9 +174,10 @@ void TetronView::apply_cell_fonts()
 {
     if (!tetron_ui_cell_fonts(m_ui) || m_device_pixel_ratio <= 0)
         return;
-    // A cell is 2 x 4 device pixels; in CSS pixels that is divided by the ratio.
-    double cell_width = 2.0 / m_device_pixel_ratio;
-    double cell_height = 4.0 / m_device_pixel_ratio;
+    // A cell is cell_pixels() device pixels; in CSS pixels that is divided by the ratio.
+    auto [cw, ch] = cell_pixels();
+    double cell_width = cw / m_device_pixel_ratio;
+    double cell_height = ch / m_device_pixel_ratio;
     // Monospace fonts advance about 0.6 em per character.
     double font_size = cell_width / 0.6;
     auto script = MUST(String::formatted(
@@ -188,6 +188,97 @@ void TetronView::apply_cell_fonts()
         "document.adoptedStyleSheets=[...document.adoptedStyleSheets,s];}})()",
         font_size, cell_height));
     run_javascript(script);
+}
+
+// Device pixels per terminal cell, from the UI.
+TetronView::CellPixels TetronView::cell_pixels() const
+{
+    u32 width = 2, height = 4;
+    tetron_ui_cell_pixels(m_ui, &width, &height);
+    return { static_cast<int>(max(width, 1u)), static_cast<int>(max(height, 1u)) };
+}
+
+// Pictures on the page, for Kitty graphics: img, video, canvas and svg
+// elements, and elements with an inline background image (video posters,
+// hero banners), that are visible in the viewport, as "x,y,w,h,kind,id;..." in CSS
+// pixels. Video, canvas and decorative images (alt="") are not in the
+// accessibility tree, so the page is asked directly. Each element keeps an id
+// for the life of the document (a WeakMap), so the UI can tell a picture that
+// moved from a new one.
+static constexpr StringView media_script = R"~~~((()=>{const d=document;if(!d.__tetronMedia){d.__tetronMedia=new WeakMap();d.__tetronMediaNext=0;}
+const ids=d.__tetronMedia,W=innerWidth,H=innerHeight,out=[];
+for(const e of d.querySelectorAll('img,video,canvas,svg,[style*="background-image"]')){
+const r=e.getBoundingClientRect();
+if(r.width<4||r.height<4||r.bottom<=0||r.right<=0||r.top>=H||r.left>=W)continue;
+const t=e.localName;
+if(t==='svg'&&e.parentElement&&e.parentElement.closest('svg'))continue;
+if(t==='img'&&e.complete&&e.naturalWidth===0)continue;
+if(!/^(img|video|canvas|svg)$/.test(t)&&!e.style.backgroundImage.includes('url('))continue;
+const cs=getComputedStyle(e);
+if(cs.visibility!=='visible'||cs.opacity==='0')continue;
+let id=ids.get(e);if(!id){id=++d.__tetronMediaNext;ids.set(e,id);}
+const k=t==='video'?1:t==='canvas'?2:t==='svg'?3:0;
+out.push(Math.round(r.left)+','+Math.round(r.top)+','+Math.round(r.width)+','+Math.round(r.height)+','+k+','+id);}
+return out.join(';');})())~~~"sv;
+
+void TetronView::request_media()
+{
+    if (!tetron_ui_images(m_ui) || m_media_in_flight)
+        return;
+    m_media_in_flight = true;
+    js_console_input(MUST(String::from_utf8(media_script)));
+}
+
+// The page's answer to media_script.
+void TetronView::take_media(WebView::DebuggerValue const& result)
+{
+    m_media_in_flight = false;
+    m_media.clear();
+    if (result.type == WebView::DebuggerValueType::String) {
+        auto text = result.text.to_utf8();
+        for (auto item : text.bytes_as_string_view().split_view(';')) {
+            auto parts = item.split_view(',');
+            if (parts.size() != 6)
+                continue;
+            auto number = [&](size_t i) { return parts[i].to_number<i32>().value_or(0); };
+            m_media.append({ number(0), number(1), number(2), number(3), static_cast<u32>(number(4)), static_cast<u32>(number(5)) });
+        }
+    }
+    deliver_when_ready();
+}
+
+void TetronView::send_media()
+{
+    if (!m_active || !tetron_ui_images(m_ui))
+        return;
+    double ratio = m_device_pixel_ratio;
+    Vector<tetron_media_rect> rects;
+    rects.ensure_capacity(m_media.size());
+    for (auto const& m : m_media) {
+        tetron_media_rect r {};
+        r.x = static_cast<i32>(m.x * ratio);
+        r.y = static_cast<i32>(m.y * ratio);
+        r.w = static_cast<i32>(m.w * ratio);
+        r.h = static_cast<i32>(m.h * ratio);
+        r.kind = m.kind;
+        r.id = m.id;
+        rects.append(r);
+    }
+    tetron_ui_page_media(m_ui, m_id, rects.data(), rects.size());
+}
+
+// The tree (and the media list, with Kitty graphics) of the waiting frame are
+// in: frame, pictures and text go to the UI together.
+void TetronView::deliver_when_ready()
+{
+    if (m_tree_in_flight || m_media_in_flight)
+        return;
+    m_frame_timeout->stop();
+    send_media();
+    deliver_frame();
+    send_text();
+    if (m_newest_frame.has_value())
+        request_text_for_frame();
 }
 
 // Placeholders as names: the accessibility tree has no placeholder, and
@@ -502,6 +593,7 @@ void TetronView::send_text()
     // rows centred in the field. The page lays the value out in cell fonts
     // too, so this lands on or next to the pixels of the same text. Text
     // wider than the field shows its end, where the caret usually is.
+    auto [cw, ch_px] = cell_pixels();
     for (auto id : fields) {
         auto const* node = m_tree.node(id);
         if (!node)
@@ -510,19 +602,19 @@ void TetronView::send_text()
         int width = static_cast<int>(node->bounds.width() * ratio);
         int top = static_cast<int>(node->bounds.y() * ratio);
         int height = static_cast<int>(node->bounds.height() * ratio);
-        if (width < 4 * 2 || height < 4)
+        if (width < 4 * cw || height < ch_px)
             continue;
         bool placeholder = node->value.is_empty();
         auto shown = placeholder ? node->name : node->value;
         auto lines = shown.bytes_as_string_view().split_view('\n', SplitBehavior::KeepEmpty);
         if (placeholder && lines.size() > 1)
             lines.resize(1);
-        int max_rows = max(1, height / 4);
-        int max_cols = width / 2 - 2;
+        int max_rows = max(1, height / ch_px);
+        int max_cols = width / cw - 2;
         // A single line field: centred; a text area: from its top, past its
         // border and padding (about a quarter row).
         int rows = min(static_cast<int>(lines.size()), max_rows);
-        int first_y = rows == 1 && height < 3 * 4 ? top + (height - 4) / 2 : top + 1;
+        int first_y = rows == 1 && height < 3 * ch_px ? top + (height - ch_px) / 2 : top + ch_px / 4;
         for (int r = 0; r < rows; ++r) {
             Vector<u32> code_points;
             for (auto cp : Utf8View { lines[r] })
@@ -530,9 +622,9 @@ void TetronView::send_text()
             size_t skip = code_points.size() > static_cast<size_t>(max_cols) ? code_points.size() - max_cols : 0;
             for (size_t i = skip; i < code_points.size(); ++i) {
                 tetron_text_char ch {};
-                ch.x = left + 2 + static_cast<int>(i - skip) * 2;
-                ch.y = first_y + r * 4;
-                ch.height = 4;
+                ch.x = left + cw + static_cast<int>(i - skip) * cw;
+                ch.y = first_y + r * ch_px;
+                ch.height = ch_px;
                 ch.fg = 0x000000;
                 ch.bg = TETRON_NO_BG;
                 ch.flags = TETRON_TEXT_FIELD | (placeholder ? TETRON_TEXT_DIM : 0);
@@ -632,13 +724,14 @@ void TetronView::take_bitmap(Gfx::Bitmap const& bitmap)
 // Ask for the text of the newest frame, one request at a time.
 void TetronView::request_text_for_frame()
 {
-    if (m_tree_in_flight || !m_newest_frame.has_value())
+    if (m_tree_in_flight || m_media_in_flight || !m_newest_frame.has_value())
         return;
     m_waiting_frame = m_newest_frame.release_value();
     m_tree_in_flight = true;
     m_whole_tree_pending = true;
     trace("tree request (frame)"sv);
     request_accessibility_tree();
+    request_media();
     m_frame_timeout->start();
 }
 
