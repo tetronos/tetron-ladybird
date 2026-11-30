@@ -33,6 +33,8 @@ pub enum Action {
     OpenInApp(String),
     /// Play the video of a web page in mpv with yt-dlp, in a tetron-wm window.
     PlayInPlayer(String),
+    /// Switch page pictures between Kitty images and cells (saved).
+    ToggleImages,
     Back,
     Forward,
     Reload,

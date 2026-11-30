@@ -236,13 +236,20 @@ pub extern "C" fn tetron_ui_start(terminal_fd: c_int, wake_fd: c_int, argc: c_in
 
     // Graphics: TETRON_LADYBIRD_IMAGES, else --images=, else auto.
     let env = |name| std::env::var(name).ok();
+    // Then the choice saved from the menu (cells, or images where possible).
     let forced = env("TETRON_LADYBIRD_IMAGES").or_else(|| option(&args, "--images").map(str::to_owned)).and_then(|v| Graphics::parse(&v));
-    let graphics = term.graphics(forced);
+    let available = term.graphics(None) == Graphics::Kitty;
+    let graphics = match (forced, crate::term::saved_images_choice()) {
+        (Some(mode), _) => term.graphics(Some(mode)),
+        (None, Some(Graphics::Cells)) => Graphics::Cells,
+        _ => if available { Graphics::Kitty } else { Graphics::Cells },
+    };
     let max_scale = env("TETRON_LADYBIRD_MAX_SCALE").and_then(|v| v.parse().ok()).unwrap_or(4);
     log::warning!("graphics: {graphics:?}, cell {:?} px", term.size().cell_px());
 
     let mut app = App::new(term.size(), &url);
-    app.set_graphics(graphics, max_scale);
+    app.set_graphics(graphics, max_scale, available || graphics == Graphics::Kitty);
+    app.set_images_choice_path(crate::term::images_choice_path());
     app.set_bookmarks(load_bookmarks(), crate::bookmarks::default_path(), start_page);
     let shared =
         Arc::new(Shared { outbox: Mutex::new(Vec::new()), viewport: Mutex::new(app.viewport()), cell_px: Mutex::new(app.cell_px()) });
@@ -324,9 +331,11 @@ pub extern "C" fn tetron_ui_start(terminal_fd: c_int, wake_fd: c_int, argc: c_in
             if new_size != size {
                 size = new_size;
                 app.resize(size);
-                *ui_shared.viewport.lock().unwrap() = app.viewport();
-                *ui_shared.cell_px.lock().unwrap() = app.cell_px();
             }
+            // Before the messages go out: the engine reads these on a resize
+            // message, which also comes from the images/cells switch.
+            *ui_shared.viewport.lock().unwrap() = app.viewport();
+            *ui_shared.cell_px.lock().unwrap() = app.cell_px();
             if let Err(error) = app.render(&mut screen) {
                 log::error!("render: {error}");
             }
