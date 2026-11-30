@@ -94,10 +94,12 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
         send_page_state();
     };
     on_top_level_navigation_commit = [this] {
+        mark_moving(1000);
         apply_cell_fonts();
         apply_placeholder_names();
     };
     on_load_finish = [this](URL::URL const&) {
+        mark_moving(1000);
         apply_cell_fonts();
         apply_placeholder_names();
         send_page_state();
@@ -121,6 +123,7 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
             request_accessibility_tree();
             return;
         }
+        mark_moving();
         send_text();
     };
     m_text_request_timer = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(150), [this] {
@@ -357,6 +360,7 @@ void TetronView::set_active(bool active)
         return;
     // Show this tab now: its state, its current frame and text.
     send_page_state();
+    mark_moving();
     m_last_frame_hash = 0;
     send_frame();
     schedule_text_request();
@@ -690,6 +694,20 @@ void TetronView::request_snapshot()
     });
 }
 
+i64 TetronView::now_ms()
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<i64>(ts.tv_sec) * 1000 + ts.tv_nsec / 1000000;
+}
+
+// Something may move page content (input, scrolling, a resize, a new
+// document, changed text): frames sync text and media for `ms` from now.
+void TetronView::mark_moving(int ms)
+{
+    m_sync_until = max(m_sync_until, now_ms() + ms);
+}
+
 // A frame from Ladybird: copied as packed BGRA, dropped if its pixels did
 // not change (the Compositor presents at the frame rate even when idle),
 // else held until its text arrives.
@@ -729,6 +747,16 @@ void TetronView::take_bitmap(Gfx::Bitmap const& bitmap)
     m_last_frame_hash = hash;
     trace("frame changed"sv);
     m_newest_frame = move(frame);
+    // Nothing moved since the last sync (a video or animation plays): the
+    // frame goes out now with the text and media held; they are refreshed at
+    // least twice a second.
+    auto now = now_ms();
+    if (now >= m_sync_until && now - m_last_sync < 500 && !m_tree_in_flight && !m_media_in_flight) {
+        trace("deliver (held text)"sv);
+        m_waiting_frame = m_newest_frame.release_value();
+        deliver_frame();
+        return;
+    }
     request_text_for_frame();
 }
 
@@ -740,6 +768,7 @@ void TetronView::request_text_for_frame()
     m_waiting_frame = m_newest_frame.release_value();
     m_tree_in_flight = true;
     m_whole_tree_pending = true;
+    m_last_sync = now_ms();
     trace("tree request (frame)"sv);
     request_accessibility_tree();
     request_media();
@@ -757,6 +786,7 @@ void TetronView::deliver_frame()
 
 void TetronView::apply_viewport()
 {
+    mark_moving();
     double ratio = 1.0;
     auto size = ui_viewport(m_ui, ratio);
     m_device_pixel_ratio = ratio;
@@ -830,6 +860,8 @@ static KeyCode key_code(i32 key, u32 code_point)
 
 void TetronView::handle_message(tetron_msg const& msg)
 {
+    // Input can move content (a wheel scrolls smoothly for a while).
+    mark_moving();
     Gfx::IntPoint position { msg.x, msg.y };
     auto mouse = [&](Web::MouseEvent::Type type, MouseButton pressed, MouseButton held) {
         Web::MouseEvent event {};
