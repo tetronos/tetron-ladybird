@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" type="image/svg+xml" href="images/icon.svg">
+<link rel="icon" type="image/png" href="images/icon.png">
+<link rel="apple-touch-icon" href="images/icon.png">
+<script>try{var t=localStorage.getItem("theme");document.documentElement.setAttribute("data-theme",t==="dark"?"dark":"light")}catch(e){}</script>
+<title>tetron-ladybird: the Ladybird web engine in your terminal</title>
+<meta name="description" content="A web browser for the terminal built on the Ladybird engine: tabs, bookmarks, mouse and keys, and pictures and video as real pixels on Kitty graphics terminals. Open source, for Linux.">
+<style>
+  :root { --bg:#0e1116; --surface:#161b22; --fg:#e6eaf0; --muted:#98a3b1; --border:#2a323d; --accent:#7ee0b0; --accent-2:#8fb8dc;
+    --mono:ui-monospace,"SF Mono","JetBrains Mono",Menlo,Consolas,monospace; --sans:system-ui,-apple-system,"Segoe UI",sans-serif; color-scheme:dark; }
+  @media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) { --bg:#f6f8fa; --surface:#ffffff; --fg:#1b222c; --muted:#556170; --border:#d5dce5;
+    --accent:#14744c; --accent-2:#2a5f8f; color-scheme:light; } }
+  :root[data-theme="light"] { --bg:#f6f8fa; --surface:#ffffff; --fg:#1b222c; --muted:#556170; --border:#d5dce5; --accent:#14744c; --accent-2:#2a5f8f; color-scheme:light; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.65 var(--sans); -webkit-font-smoothing:antialiased; }
+  a { color:var(--accent-2); }
+  :focus-visible { outline:2px solid var(--accent-2); outline-offset:2px; }
+  .wrap { max-width:62rem; margin:0 auto; padding:0 16px; }
+  nav { border-bottom:1px solid var(--border); }
+  nav .wrap { display:flex; gap:16px; align-items:center; height:48px; font:.85rem var(--mono); }
+  nav .brand { display:flex; align-items:center; gap:8px; color:var(--accent); font-weight:700; margin-right:auto; text-decoration:none; }
+  nav .brand img { width:20px; height:20px; }
+  nav a { color:var(--muted); text-decoration:none; } nav a:hover { color:var(--fg); }
+  .tbtn { background:none; color:var(--muted); border:1px solid var(--border); border-radius:6px; padding:3px 10px; font:.75rem var(--mono); cursor:pointer; }
+  header { padding:3.5rem 0 2rem; }
+  h1 { font-size:clamp(2rem,7vw,3.4rem); line-height:1.05; letter-spacing:-.03em; margin:0 0 1rem; }
+  h1 em { font-style:normal; color:var(--accent); }
+  h2 { font-size:1.4rem; margin:0 0 .8rem; }
+  .lede { font-size:1.15rem; color:var(--muted); max-width:42rem; margin:0; }
+  section { padding:2.5rem 0; border-top:1px solid var(--border); }
+  pre { background:var(--surface); border:1px solid var(--border); border-radius:8px; padding:12px 14px; overflow-x:auto; font:.85rem/1.5 var(--mono); margin:.4rem 0 1.2rem; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(17rem,1fr)); gap:12px; }
+  .card { background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:14px 16px; }
+  .card h3 { margin:0 0 .3rem; font:600 1rem var(--mono); }
+  .card p { margin:0 0 .5rem; color:var(--muted); font-size:.93rem; }
+  .card .links { font:.8rem var(--mono); display:flex; gap:12px; }
+  .btn { display:inline-block; margin:1.4rem 8px 0 0; padding:10px 18px; border-radius:8px; background:var(--accent); color:var(--bg); font-weight:600; text-decoration:none; }
+  .btn.ghost { background:none; color:var(--fg); border:1px solid var(--border); }
+  .beta { display:inline-block; font:.72rem var(--mono); letter-spacing:.12em; text-transform:uppercase; color:var(--accent); border:1px solid var(--accent); border-radius:99px; padding:2px 10px; margin:3rem 0 1rem; }
+  .shot { margin:2rem 0 0; border:1px solid var(--border); border-radius:12px; overflow:hidden; }
+  .shot img { display:block; width:100%; height:auto; }
+  .sub { color:var(--muted); font-size:.88rem; margin:.8rem 0 0; }
+  .flavors { display:grid; grid-template-columns:repeat(auto-fit,minmax(18rem,1fr)); gap:12px; margin-top:1.4rem; }
+  .flavors .card .btn { margin-top:.6rem; }
+  .flavors .card .sub { margin-top:.6rem; }
+  footer { padding:2rem 0 3rem; border-top:1px solid var(--border); color:var(--muted); font-size:.85rem; }
+  header.wrap { padding-bottom:2.5rem; }
+  header .lede { margin-bottom:.4rem; }
+  .shot-block figure { margin:0; }
+  figure pre { background:#0b0e13; color:#d5dbe3; line-height:1.25; font-size:clamp(7px,1.15vw,11.5px); margin:.4rem 0 0; }
+  figcaption, .shot-block > p { color:var(--muted); }
+  figcaption { font-size:.88rem; margin-top:6px; }
+  code { font-family:var(--mono); }
+</style>
+</head>
+<body>
+<nav><div class="wrap">
+  <a class="brand" href="https://tetronos.github.io/"><img src="images/icon.svg" alt="">tetronos</a>
+  <a href="#features">Features</a>
+  <a href="#install">Install</a>
+  <a href="https://tetronos.github.io/#projects">Projects</a>
+  <a href="https://github.com/tetronos/tetron-ladybird">GitHub</a>
+  <button class="tbtn" id="theme" type="button" aria-label="Toggle light and dark theme">theme</button>
+</div></nav>
+<header class="wrap">
+  <span class="beta">Early development</span>
+  <h1>The Ladybird engine, in your <em>terminal</em>.</h1>
+  <p class="lede">tetron-ladybird is a web browser that runs in a terminal window, locally or over SSH. Page text stays as real characters you can read and copy; pictures and video show as real pixels on terminals with Kitty graphics. Part of the tetron suite; works without tetron.</p>
+  <a class="btn" href="#install">Install</a><a class="btn ghost" href="https://github.com/tetronos/tetron-ladybird">tetron-ladybird on GitHub</a>
+  <figure class="shot"><img src="images/wikipedia.png" width="1200" height="800" alt="A Wikipedia article in tetron-ladybird, with the contents, article text and appearance panel laid out as on the desktop"></figure>
+</header>
+<main>
+<section id="features"><div class="wrap">
+<h2>Features</h2>
+<div class="grid">
+<div class="card"><h3>A real engine</h3><p>Ladybird lays out the page with its own HTML, CSS and JavaScript engine, independent of Chromium and Firefox.</p></div>
+<div class="card"><h3>Text stays text</h3><p>Page text is drawn as terminal characters, so it is sharp at any font size and copies cleanly.</p></div>
+<div class="card"><h3>Pictures as pixels</h3><p>On VTium, kitty, Ghostty and WezTerm, images, video, canvas and embedded players show at full resolution over their cells. Other terminals show them as cells.</p></div>
+<div class="card"><h3>Mouse first</h3><p>Tabs, back, forward, reload, bookmarks and the address field by click. Right click for the menu, middle click for a background tab.</p></div>
+<div class="card"><h3>Keys too</h3><p>Ctrl+L for the address, Ctrl+T and Ctrl+W for tabs, Alt+Left and Alt+Right for history, Ctrl+D to bookmark.</p></div>
+<div class="card"><h3>Works over SSH</h3><p>Copy uses OSC 52, so the address or a Markdown link reaches your own clipboard from a remote machine.</p></div>
+<div class="card"><h3>Bookmarks you own</h3><p>A plain Netscape bookmarks file. Import from and export to any browser.</p></div>
+<div class="card"><h3>Play in video player</h3><p>Inside tetron-wm, send a page's video to mpv in its own window. It offers to install mpv and yt-dlp when they are missing.</p></div>
+</div>
+</div></section>
+<section><div class="wrap shot-block">
+<h2>A menu where you expect one</h2>
+<p>Right click a link to open it in a new or background tab, copy its address, save it to Downloads or hand it to the default application.</p>
+<figure class="shot"><img src="images/right-click-menu.png" width="1200" height="800" loading="lazy" alt="The link menu open over Hacker News"></figure>
+</div></section>
+<section><div class="wrap shot-block">
+<h2>Modern sites, laid out</h2>
+<p>Pages keep their layout: columns, navigation bars, buttons and tables, drawn in the cells of your terminal.</p>
+<figure class="shot"><img src="images/github.png" width="1200" height="800" loading="lazy" alt="The Ladybird repository on GitHub in tetron-ladybird"></figure>
+</div></section>
+<section id="install"><div class="wrap">
+<h2>Install</h2>
+<p>Linux amd64, Debian 13 or Ubuntu 24.04 and later. Install from the tetronos apt repository:</p>
+<pre>sudo curl -fsSLo /usr/share/keyrings/tetronos-archive-keyring.gpg https://tetronos.github.io/apt/tetronos-archive-keyring.gpg
+sudo curl -fsSLo /etc/apt/sources.list.d/tetronos.sources https://tetronos.github.io/apt/tetronos.sources
+sudo apt update &amp;&amp; sudo apt install tetron-ladybird</pre>
+<p>Or download the <code>.deb</code> or the zip from the <a href="https://github.com/tetronos/tetron-ladybird/releases">releases page</a>. The zip runs from any folder:</p>
+<pre>tetron-ladybird/bin/tetron-ladybird https://en.wikipedia.org/</pre>
+<p>Run it with no address for the start page with your bookmarks. The <a href="https://github.com/tetronos/tetron-ladybird#readme">README</a> lists every key, option and setting, and how to build it from source with Docker.</p>
+</div></section>
+<section><div class="wrap"><div class="card"><h3>Early development</h3><p>Usable for reading and browsing. The Ladybird engine is pre-alpha, so some sites break. Text inside iframes is not shown as text, and CSS background pictures stay cells. YouTube stops playing inside the engine after about 28 seconds; use Play in video player. tetron-ladybird is not an official Ladybird product; it is a separate program built on the <a href="https://ladybird.org/">Ladybird</a> engine.</p></div></div></section>
+</main>
+<footer><div class="wrap">Open source under the <a href="https://github.com/tetronos/tetron-ladybird/blob/main/license.md">BSD-3-Clause</a> license. <a href="https://github.com/tetronos/tetron-ladybird/issues">Report a problem</a>. Back to <a href="https://tetronos.github.io/">tetronos</a>.</div></footer>
+<script>
+document.getElementById("theme").addEventListener("click", function () {
+  var r = document.documentElement, cur = r.getAttribute("data-theme");
+  if (!cur) cur = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  var next = cur === "light" ? "dark" : "light";
+  r.setAttribute("data-theme", next);
+  try { localStorage.setItem("theme", next); } catch (e) {}
+});
+</script>
+
+</body>
+</html>
