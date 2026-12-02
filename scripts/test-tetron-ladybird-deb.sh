@@ -9,7 +9,9 @@
 # Usage: scripts/test-tetron-ladybird-deb.sh [dist/tetron-ladybird_*.deb]
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
-deb=${1:-$(ls "$root"/dist/tetron-ladybird_*_amd64.deb | tail -1)}
+# Default: the .deb for this machine's architecture (the container runs natively).
+case $(uname -m) in aarch64|arm64) arch=arm64 ;; *) arch=amd64 ;; esac
+deb=${1:-$(ls "$root"/dist/tetron-ladybird_*_$arch.deb | tail -1)}
 exec docker run --rm -i -v "$(cd "$(dirname "$deb")" && pwd)/$(basename "$deb"):/t.deb:ro" debian:trixie sh -euc '
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq >/dev/null

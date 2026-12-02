@@ -1,8 +1,9 @@
 #!/bin/sh
-# Build the tetron-ladybird release files for linux-amd64 into dist/:
+# Build the tetron-ladybird release files for linux-ARCH into dist/, ARCH being
+# the build machine's Debian architecture (amd64 or arm64):
 #
-#   tetron-ladybird.linux-amd64.zip (+ .sha256)  the program tree, runs from any folder
-#   tetron-ladybird_<version>-1_amd64.deb (+ .sha256)  installs to /usr/lib/tetron-ladybird
+#   tetron-ladybird.linux-ARCH.zip (+ .sha256)  the program tree, runs from any folder
+#   tetron-ladybird_<version>-1_ARCH.deb (+ .sha256)  installs to /usr/lib/tetron-ladybird
 #
 # Why a trimmed tree: build/ladybird-prefix is about 625 MB because it also
 # holds Qt, the Ladybird Qt browser, headers and CMake files. The release takes
@@ -26,7 +27,12 @@ cd "$root"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' ui/Cargo.toml | head -1)
 mkdeb=${MKDEB:-$root/../tetron-packaging/mkdeb.py}
 [ -f "$mkdeb" ] || { echo "mkdeb.py not found at $mkdeb (set MKDEB)" >&2; exit 1; }
-echo "tetron-ladybird $version"
+# Architecture of the build container (the same as the machine), and the vcpkg
+# triplet Ladybird was built with (x64-linux-dynamic, arm64-linux-dynamic).
+arch=$(scripts/docker-shell.sh dpkg --print-architecture </dev/null | tr -d '\r')
+triplet=$(sed -n 's/^VCPKG_TARGET_TRIPLET:STRING=//p' ladybird/Build/release/CMakeCache.txt)
+[ -n "$triplet" ] || { echo "no VCPKG_TARGET_TRIPLET in ladybird/Build/release/CMakeCache.txt" >&2; exit 1; }
+echo "tetron-ladybird $version linux-$arch ($triplet)"
 
 # Tests first, then the binary into the prefix.
 scripts/docker-shell.sh sh -euc "cd ui && cargo test --release --quiet"
@@ -85,7 +91,7 @@ lic=dist/tetron-ladybird/share/doc/licenses
 mkdir -p $lic/third-party
 cp license.md $lic/tetron-ladybird.md
 cp ladybird/LICENSE $lic/ladybird.txt
-for f in ladybird/Build/release/vcpkg_installed/x64-linux-dynamic/share/*/copyright; do
+for f in ladybird/Build/release/vcpkg_installed/$triplet/share/*/copyright; do
     port=$(basename "$(dirname "$f")")
     cp "$f" "$lic/third-party/$port.txt"
 done
@@ -93,7 +99,8 @@ done
   echo; echo "Third-party library licenses: /usr/lib/tetron-ladybird/share/doc/licenses/third-party/"; } > dist/copyright
 
 # The zip: unpack anywhere and run tetron-ladybird/bin/tetron-ladybird.
-(cd dist && zip -qr tetron-ladybird.linux-amd64.zip tetron-ladybird && sha256sum tetron-ladybird.linux-amd64.zip > tetron-ladybird.linux-amd64.zip.sha256)
+zip=tetron-ladybird.linux-$arch.zip
+(cd dist && zip -qr $zip tetron-ladybird && sha256sum $zip > $zip.sha256)
 
 # The .deb. mkdeb reads the architecture and the glibc version from the binary.
 python3 "$mkdeb" build --deb-toml packaging/deb.toml --binary dist/tetron-ladybird/bin/tetron-ladybird \

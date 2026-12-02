@@ -8,15 +8,32 @@ project(tetron-ladybird LANGUAGES C CXX)
 # (ladybird/Meta/CMake/compile_options.cmake).
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-add_compile_options(-fno-exceptions -fsigned-char -march=x86-64-v2 -Wall -Wextra
+add_compile_options(-fno-exceptions -fsigned-char -Wall -Wextra
     -Wno-unqualified-std-cast-call -Wno-user-defined-literals -Wno-invalid-offsetof
     -Wno-implicit-const-int-float-conversion -Wno-unused-parameter -Wno-unknown-warning-option)
+# CPU baseline, the same as Ladybird's LADYBIRD_BASELINE_CPU_TARGET (set by
+# scripts/ladybird-build.sh), so the release runs on any machine of its arch.
+if (APPLE AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64")
+    add_compile_options(-mcpu=apple-m1)
+elseif (CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+    add_compile_options(-march=armv8.2-a)
+elseif (CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+    add_compile_options(-march=x86-64-v2)
+endif()
 
-# Ladybird's exported package names OpenSSL::Crypto and Vulkan::Headers but
-# does not load them; find them first, from Ladybird's vcpkg tree.
-list(APPEND CMAKE_PREFIX_PATH "${CMAKE_SOURCE_DIR}/ladybird/Build/release/vcpkg_installed/x64-linux-dynamic")
+# Ladybird's exported package names OpenSSL::Crypto and (not on Apple)
+# Vulkan::Headers but does not load them; find them first, from Ladybird's
+# vcpkg tree. The triplet (x64-linux-dynamic, arm64-linux-dynamic, ...) is the
+# one Ladybird's build chose.
+load_cache("${CMAKE_SOURCE_DIR}/ladybird/Build/release" READ_WITH_PREFIX LADYBIRD_ VCPKG_TARGET_TRIPLET)
+if (NOT LADYBIRD_VCPKG_TARGET_TRIPLET)
+    message(FATAL_ERROR "No VCPKG_TARGET_TRIPLET in ladybird/Build/release/CMakeCache.txt; run scripts/ladybird-build.sh")
+endif()
+list(APPEND CMAKE_PREFIX_PATH "${CMAKE_SOURCE_DIR}/ladybird/Build/release/vcpkg_installed/${LADYBIRD_VCPKG_TARGET_TRIPLET}")
 find_package(OpenSSL REQUIRED)
-find_package(VulkanHeaders CONFIG REQUIRED)
+if (NOT APPLE)
+    find_package(VulkanHeaders CONFIG REQUIRED)
+endif()
 find_package(Lagom REQUIRED)
 
 # The Rust UI as a static library, built by cargo into ui/target.

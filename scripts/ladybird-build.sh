@@ -17,10 +17,14 @@ exec "$root/scripts/docker-shell.sh" sh -euc "
     # Ladybird needs Qt even though tetron-ladybird does not use its Qt UI, because
     # the helper services build under the same option). ENABLE_INSTALL_HEADERS
     # installs headers and LagomConfig.cmake for our out-of-tree frontend.
+    # LADYBIRD_BASELINE_CPU_TARGET compiles for a common CPU (x86-64-v2,
+    # armv8.2-a) instead of -march=native, so the release runs on other machines.
     mkdir -p \$bdir
     touch \$bdir/CMakeCache.txt
-    for opt in LADYBIRD_BUILD_QT ENABLE_INSTALL_HEADERS; do
-        grep -q \"^\$opt:BOOL=ON\$\" \$bdir/CMakeCache.txt || printf '%s:BOOL=ON\\n' \$opt >> \$bdir/CMakeCache.txt
+    for opt in LADYBIRD_BUILD_QT ENABLE_INSTALL_HEADERS LADYBIRD_BASELINE_CPU_TARGET; do
+        # An existing OFF entry (cache from an older build) is replaced.
+        sed -i \"/^\$opt:BOOL=/d\" \$bdir/CMakeCache.txt
+        printf '%s:BOOL=ON\\n' \$opt >> \$bdir/CMakeCache.txt
     done
     # ladybird.py bootstraps vcpkg, builds third-party dependencies and configures
     # the preset build directory (Build/release), then builds everything.
