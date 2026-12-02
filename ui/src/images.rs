@@ -13,7 +13,7 @@
 //! `max_fps` times a second.
 //!
 //! Data cap: changing pictures may send at most `budget` bytes a second. Over
-//! it, they are sent at a lower resolution (the terminal scales them up to the
+//! it, they are sent at a lower resolution, in small steps (the terminal scales them up to the
 //! same cells), and frames are dropped while far over it. A picture that stops
 //! changing (a paused video) is sent again at full resolution.
 
@@ -105,8 +105,22 @@ const MAX_IMAGES: usize = 96;
 /// Kitty image ids start here, clear of small ids other programs pick.
 const ID_BASE: u32 = 0x5445_0000;
 
+/// Resolution levels under the data cap: level n is sent at
+/// 2^(-(n-1)/STEPS) of the cell resolution in each direction, so each step
+/// is about 16% narrower (30% fewer pixels). Small steps: a video a little
+/// over the cap loses a little sharpness, not half of it.
+const STEPS: f64 = 4.0;
+
 /// Lowest resolution under the data cap: 1/8 of the cell resolution.
-const MAX_LEVEL: u32 = 8;
+const MAX_LEVEL: u32 = 13;
+
+/// Bytes of one level up over this level's bytes (the pixel ratio of a step).
+const UP_COST: f64 = 1.4143;
+
+/// Linear size factor of `level` (1 = full).
+fn level_scale(level: u32) -> f64 {
+    0.5f64.powf(level.saturating_sub(1) as f64 / STEPS)
+}
 
 /// A picture sent below full resolution is sent again at full once it has
 /// been still this long.
@@ -202,30 +216,16 @@ impl Default for Images {
     }
 }
 
-/// Every `level` x `level` block of `rgb` (`w` x `h`) averaged to one pixel.
+/// `rgb` (`w` x `h`) scaled down to `level` (see [`level_scale`]), nearest
+/// pixel: a copy, cheap enough per video frame, and the terminal scales it
+/// up again anyway.
 pub fn shrink(rgb: &[u8], w: u32, h: u32, level: u32) -> (Vec<u8>, u32, u32) {
-    if level <= 1 {
+    if level <= 1 || w == 0 || h == 0 {
         return (rgb.to_vec(), w, h);
     }
-    let (w2, h2) = ((w / level).max(1), (h / level).max(1));
-    let mut out = Vec::with_capacity((w2 * h2 * 3) as usize);
-    for y in 0..h2 {
-        for x in 0..w2 {
-            let mut sum = [0u32; 3];
-            let mut n = 0;
-            for yy in y * level..((y + 1) * level).min(h) {
-                for xx in x * level..((x + 1) * level).min(w) {
-                    let i = ((yy * w + xx) * 3) as usize;
-                    for c in 0..3 {
-                        sum[c] += rgb[i + c] as u32;
-                    }
-                    n += 1;
-                }
-            }
-            out.extend(sum.map(|v| (v / n.max(1)) as u8));
-        }
-    }
-    (out, w2, h2)
+    let k = level_scale(level);
+    let (w2, h2) = (((w as f64 * k).round() as u32).clamp(1, w), ((h as f64 * k).round() as u32).clamp(1, h));
+    (resample(rgb, w, h, w2, h2), w2, h2)
 }
 
 /// `a` lies inside `b` and is smaller.
@@ -403,8 +403,8 @@ impl Images {
         if total > self.budget && self.level < MAX_LEVEL && since >= Duration::from_millis(250) {
             self.level += 1;
             self.level_at = now;
-        } else if total < self.budget / 4 && self.level > 1 && since >= Duration::from_secs(1) {
-            // One level up at most quadruples the bytes: stays under the cap.
+        } else if self.level > 1 && since >= Duration::from_secs(1) && total as f64 * UP_COST < self.budget as f64 * 0.9 {
+            // Up when one level more still fits under the cap with a margin.
             self.level -= 1;
             self.level_at = now;
         }
@@ -605,10 +605,16 @@ mod tests {
     }
 
     #[test]
-    fn shrink_averages_blocks() {
-        let rgb = [0, 0, 0, 100, 100, 100, 200, 200, 200, 100, 100, 100];
-        assert_eq!(shrink(&rgb, 2, 2, 2), (vec![100, 100, 100], 1, 1));
-        assert_eq!(shrink(&rgb, 2, 2, 1).1, 2);
+    fn shrink_steps_down_in_small_steps() {
+        let flat = [50u8; 16 * 16 * 3];
+        assert_eq!(shrink(&flat, 16, 16, 1).1, 16);
+        // One step: 16 x 16 to 13 x 13, a flat colour stays flat.
+        let (out, w, h) = shrink(&flat, 16, 16, 2);
+        assert_eq!((w, h, out.len()), (13, 13, 13 * 13 * 3));
+        assert!(out.iter().all(|&v| v == 50));
+        // Level 5 is half size, level 13 an eighth.
+        assert_eq!(shrink(&flat, 16, 16, 5).1, 8);
+        assert_eq!(shrink(&flat, 16, 16, MAX_LEVEL).1, 2);
     }
 
     #[test]
@@ -627,15 +633,29 @@ mod tests {
         images.update(&mut out, &frame(3), &[rect(1, 0, 0, 16, 16)], &a, &[]);
         assert!(out.is_empty());
         assert_eq!(images.level, 2);
-        // Under the cap again: sent at half resolution.
+        // Under the cap again: sent one small step lower.
         images.window.clear();
         images.update(&mut out, &frame(4), &[rect(1, 0, 0, 16, 16)], &a, &[]);
-        assert!(String::from_utf8_lossy(&out).contains("s=8,v=8"));
+        assert!(String::from_utf8_lossy(&out).contains("s=13,v=13"));
         // Still for a while: full resolution again.
         out.clear();
         images.shown.get_mut(&1).unwrap().sent -= SHARPEN_AFTER;
         images.update(&mut out, &frame(4), &[rect(1, 0, 0, 16, 16)], &a, &[]);
         assert!(String::from_utf8_lossy(&out).contains("s=16,v=16"));
         assert_eq!(images.shown[&1].level, 1);
+    }
+
+    #[test]
+    fn back_to_full_resolution_once_the_next_level_fits() {
+        let mut images = Images { budget: 1000, level: 2, ..Default::default() };
+        let now = Instant::now();
+        images.level_at = now - Duration::from_secs(2);
+        // 700 bytes a second: one level up is about 990, over 90% of the cap.
+        images.window.push_back((now, 700));
+        assert_eq!(images.change_level(now), Some(2));
+        // 600: one level up is about 850, fits.
+        images.window.clear();
+        images.window.push_back((now, 600));
+        assert_eq!(images.change_level(now), Some(1));
     }
 }
