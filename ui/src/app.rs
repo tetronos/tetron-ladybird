@@ -84,9 +84,13 @@ const FIELD_BG: Color = Color::new(255, 255, 255);
 const FIELD_FG: Color = Color::new(20, 20, 20);
 const SELECTION_BG: Color = Color::new(51, 103, 214);
 const SELECTION_FG: Color = Color::new(255, 255, 255);
+/// Tab strip: the active tab grey with dark text, the others light with
+/// muted text, so the current tab stands out at a glance.
 const TABS_BG: Color = Color::new(210, 210, 210);
-const TAB_BG: Color = Color::new(225, 225, 225);
-const TAB_ACTIVE_BG: Color = BAR_BG;
+const TAB_BG: Color = Color::new(232, 232, 232);
+const TAB_FG: Color = Color::new(90, 90, 90);
+const TAB_ACTIVE_BG: Color = Color::new(165, 165, 165);
+const TAB_ACTIVE_FG: Color = Color::new(0, 0, 0);
 
 /// What a top bar button does.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -911,7 +915,7 @@ impl App {
             if x + tab_width > room {
                 break;
             }
-            let bg = if *id == self.active { TAB_ACTIVE_BG } else { TAB_BG };
+            let (bg, fg) = if *id == self.active { (TAB_ACTIVE_BG, TAB_ACTIVE_FG) } else { (TAB_BG, TAB_FG) };
             screen.fill(&mut cells, x, 0, tab_width, bg);
             let title = if !page.title.is_empty() {
                 page.title.as_str()
@@ -921,8 +925,8 @@ impl App {
                 page.url.as_str()
             };
             let title = if page.loading { format!("… {title}") } else { title.to_owned() };
-            screen.draw_text(&mut cells, x + 1, 0, &title, BAR_FG, bg, tab_width.saturating_sub(4));
-            screen.draw_text(&mut cells, x + tab_width - 2, 0, "×", BUTTON_OFF, bg, 1);
+            screen.draw_text(&mut cells, x + 1, 0, &title, fg, bg, tab_width.saturating_sub(4));
+            screen.draw_text(&mut cells, x + tab_width - 2, 0, "×", fg, bg, 1);
             self.buttons.push((0, x, x + tab_width - 2, Button::Tab(*id)));
             self.buttons.push((0, x + tab_width - 2, x + tab_width, Button::CloseTab(*id)));
             x += tab_width + 1;
