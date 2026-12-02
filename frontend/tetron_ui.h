@@ -50,6 +50,15 @@ enum tetron_msg_kind {
     TETRON_MSG_ACTIVATE_TAB = 16, /* tab */
     TETRON_MSG_DOWNLOAD = 17,  /* text = URL to save to the downloads directory, tab */
     TETRON_MSG_MEDIA = 18,     /* a = tetron_media_action, for the media of the last context menu, tab */
+    TETRON_MSG_FIND = 19,      /* a = tetron_find_step; text = the query for TETRON_FIND_SEARCH; tab */
+};
+
+/* Find in page. The engine answers each step with tetron_ui_find_result. */
+enum tetron_find_step {
+    TETRON_FIND_SEARCH = 0,    /* search for text (case-insensitive), from the start */
+    TETRON_FIND_NEXT = 1,
+    TETRON_FIND_PREVIOUS = -1,
+    TETRON_FIND_END = 2,       /* the bar closed: the current match stays selected */
 };
 
 enum tetron_media_action {
@@ -231,6 +240,12 @@ void tetron_ui_tab_opened(tetron_ui*, uint32_t tab, bool active);
 void tetron_ui_tab_closed(tetron_ui*, uint32_t tab);
 /* The active tab changed (after a close, or on request). */
 void tetron_ui_tab_activated(tetron_ui*, uint32_t tab);
+
+/* Find in page: the current match (from 0) and the count, or -1 while the
+ * count is not known. The engine paints the current match's background
+ * #ff00ff, so the UI can tell which match on screen it is; the UI marks the
+ * matches itself, as page text is drawn as cells. */
+void tetron_ui_find_result(tetron_ui*, uint32_t tab, uint32_t current, int32_t total);
 
 /* A short message for the status line (errors, downloads, dialogs for now). */
 void tetron_ui_notice(tetron_ui*, char const* text);

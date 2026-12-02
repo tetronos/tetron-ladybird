@@ -144,6 +144,10 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
         m_media_in_flight = false;
         deliver_frame();
     });
+    on_find_in_page = [this](size_t current, Optional<size_t> const& total) {
+        if (m_active)
+            tetron_ui_find_result(m_ui, m_id, static_cast<u32>(current), total.has_value() ? static_cast<i32>(*total) : -1);
+    };
     on_link_hover = [this](URL::URL const& url) {
         if (m_active)
             tetron_ui_hovered_link(m_ui, m_id, url.serialize().to_byte_string().characters());
@@ -191,6 +195,16 @@ void TetronView::apply_cell_fonts()
         "document.adoptedStyleSheets=[...document.adoptedStyleSheets,s];}})()",
         font_size, cell_height));
     run_javascript(script);
+}
+
+// Find in page: the current match gets a background no page uses (see
+// tetron_ui_find_result), so the UI can tell it from the other matches,
+// which it marks itself. Once per document.
+void TetronView::apply_find_style()
+{
+    run_javascript("(()=>{if(document.__tetronFind)return;document.__tetronFind=1;"
+                   "const s=new CSSStyleSheet();s.replaceSync('::search-text:current{background-color:#ff00ff!important}');"
+                   "document.adoptedStyleSheets=[...document.adoptedStyleSheets,s];})()"_string);
 }
 
 // Device pixels per terminal cell, from the UI.
@@ -876,8 +890,10 @@ void TetronView::handle_message(tetron_msg const& msg)
     };
 
     // Input can scroll or change the page: refresh its text shortly after.
-    if (msg.kind == TETRON_MSG_WHEEL || msg.kind == TETRON_MSG_KEY || msg.kind == TETRON_MSG_MOUSE_UP || msg.kind == TETRON_MSG_RESIZE)
+    if (msg.kind == TETRON_MSG_WHEEL || msg.kind == TETRON_MSG_KEY || msg.kind == TETRON_MSG_MOUSE_UP || msg.kind == TETRON_MSG_RESIZE || msg.kind == TETRON_MSG_FIND) {
+        mark_moving();
         schedule_text_request();
+    }
 
     switch (msg.kind) {
     case TETRON_MSG_NAVIGATE:
@@ -956,6 +972,24 @@ void TetronView::handle_message(tetron_msg const& msg)
             do_context_menu_media_action(actions[msg.a]);
         break;
     }
+    case TETRON_MSG_FIND:
+        // Each step scrolls the current match into view.
+        switch (msg.a) {
+        case TETRON_FIND_SEARCH:
+            apply_find_style();
+            find_in_page(Utf16String::from_utf8(StringView { msg.text ? msg.text : "", msg.text ? strlen(msg.text) : 0 }));
+            break;
+        case TETRON_FIND_NEXT:
+            find_in_page_next_match();
+            break;
+        case TETRON_FIND_PREVIOUS:
+            find_in_page_previous_match();
+            break;
+        case TETRON_FIND_END:
+            find_in_page_end();
+            break;
+        }
+        break;
     default:
         break;
     }

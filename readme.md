@@ -24,7 +24,8 @@ tetron-ladybird --help
 ```
 
 - **Mouse first:** tabs (click, × or middle click to close, + for a new one), back, forward, reload, ⌂ start page, ☆/★ bookmark, the address field (click and type a URL or search). Right click for the menu (open in new or background tab, copy address, save to Downloads, open in the default app, media controls). Middle click opens a link in a background tab. Wheel scrolls.
-- **Keys:** Ctrl+L, Alt+D or F6 address; Ctrl+T new tab; Ctrl+W close tab; Ctrl+PageUp/PageDown or Alt+1..9 tabs; Ctrl+D bookmark; Alt+Left/Right back/forward; Ctrl+R reload; Ctrl+Q quit.
+- **Keys:** Ctrl+L, Alt+D or F6 address; Ctrl+T new tab; Ctrl+W close tab; Ctrl+PageUp/PageDown or Alt+1..9 tabs; Ctrl+D bookmark; Alt+Left/Right back/forward; Ctrl+R reload; Ctrl+F find; Ctrl+Q quit.
+- **Find in page:** Ctrl+F, or right click the page for Find in page. The bar on the status line searches as you type (any case); Enter, Down or F3 goes to the next match, Up or Shift+F3 to the previous one, Esc or × closes it; ↑ and ↓ are buttons too. Matches on screen show yellow, the current one orange, with "3 of 17" beside the bar. A click on the page gives keys back to the page and leaves the bar open.
 - **Bookmarks** live in `~/.config/tetron-ladybird/bookmarks.html` (Netscape format). The first run imports tetron-browser's. `--import-bookmarks FILE` and `--export-bookmarks FILE` work with any browser's file.
 - **Copy the address:** right click the address field for Copy address or Copy as Markdown link (`[Page title](url)`, for documents); in the field Ctrl+C copies and Ctrl+X cuts.
 - **Copy** uses OSC 52, so it reaches the clipboard over SSH and in tetron-wm.

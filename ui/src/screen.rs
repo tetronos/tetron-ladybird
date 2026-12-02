@@ -63,6 +63,19 @@ pub const TEXT_DIM: u32 = 32;
 /// How far right a run may move to avoid text already drawn in its row.
 const MAX_SHIFT: u32 = 2;
 
+/// Find in page: the background the engine paints its current match with
+/// (the find stylesheet in frontend/TetronView.cpp), a color pages rarely
+/// use, so the UI can tell which match on screen is the current one.
+pub const FIND_MARK: Color = Color::new(255, 0, 255);
+/// How the UI shows matches: the current one, and the others.
+const FIND_CURRENT_BG: Color = Color::new(255, 150, 50);
+const FIND_OTHER_BG: Color = Color::new(255, 235, 60);
+const FIND_FG: Color = Color::new(0, 0, 0);
+
+fn is_find_mark(c: Color) -> bool {
+    distance(c, FIND_MARK) < 3 * 40 * 40
+}
+
 /// Squared distance between two colors.
 fn distance(a: Color, b: Color) -> i32 {
     let (dr, dg, db) = (a.r as i32 - b.r as i32, a.g as i32 - b.g as i32, a.b as i32 - b.b as i32);
@@ -253,10 +266,30 @@ impl Screen {
     ///    A run stops where another run starts in the same row: text the page
     ///    clips (a table cell, an ellipsis) then ends where the next column
     ///    begins, as on screen, instead of running into it.
-    pub fn draw_page_text(&self, cells: &mut [Cell], text: &[TextChar], top: u32, rows: u32) {
+    ///
+    /// `marks`: find in page matches (indices into `text`), drawn black on
+    /// yellow; the one with the engine's FIND_MARK pixels under it on orange.
+    pub fn draw_page_text(&self, cells: &mut [Cell], text: &[TextChar], top: u32, rows: u32, marks: &[Vec<usize>]) {
         let rows = rows.min(self.rows.saturating_sub(top));
         let (px_w, px_h) = (CELL_W * self.scale, CELL_H * self.scale);
         let at = |col: u32, row: u32| ((top + row) * self.cols + col) as usize;
+
+        // Find in page: each matched character's background.
+        let mut marked: std::collections::HashMap<usize, Color> = std::collections::HashMap::new();
+        if !marks.is_empty() {
+            let cell_of = |ch: &TextChar| {
+                let (col, row) = (ch.x as u32 / px_w, (ch.y + ch.height / 2) as u32 / px_h);
+                (ch.x >= 0 && ch.y >= 0 && col < self.cols && row < rows).then(|| &cells[at(col, row)])
+            };
+            let score = |m: &Vec<usize>| {
+                m.iter().filter_map(|&i| cell_of(&text[i])).map(|c| [c.quadrant.0, c.quadrant.1, c.quadrant.2, c.quadrant.3].into_iter().filter(|&q| is_find_mark(q)).count()).sum::<usize>()
+            };
+            let current = marks.iter().enumerate().map(|(n, m)| (score(m), n)).filter(|&(s, _)| s > 0).max().map(|(_, n)| n);
+            for (n, m) in marks.iter().enumerate() {
+                let bg = if Some(n) == current { FIND_CURRENT_BG } else { FIND_OTHER_BG };
+                marked.extend(m.iter().map(|&i| (i, bg)));
+            }
+        }
         // Cells taken by text drawn so far (page area only).
         let mut taken = vec![false; (rows * self.cols) as usize];
         // Where each run starts: (row, col) -> run. A run that reaches the
@@ -306,8 +339,10 @@ impl Screen {
                 field_samples.entry(ch.run).or_default().extend([a, b, c, d]);
                 continue;
             }
+            // The engine's find mark is not the page's background.
+            let samples = || [a, b, c, d].into_iter().filter(|&q| !is_find_mark(q));
             let bg = run_bg.entry(ch.run).or_insert((-1, Color::new(255, 255, 255)));
-            for q in [a, b, c, d] {
+            for q in samples() {
                 let far = distance(q, ch.fg);
                 if far > bg.0 {
                     *bg = (far, q);
@@ -317,7 +352,7 @@ impl Screen {
                 continue;
             }
             let entry = run_luma.entry(ch.run).or_insert((i32::MAX, i32::MIN));
-            for q in [a, b, c, d] {
+            for q in samples() {
                 let l = luma(q);
                 entry.0 = entry.0.min(l);
                 entry.1 = entry.1.max(l);
@@ -377,7 +412,7 @@ impl Screen {
                 // The gap between two words of a visible run: clear it.
                 if run_luma.get(&ch.run).map_or(false, |(lo, hi)| hi - lo > INK_THRESHOLD) {
                     let bg = ch.bg.unwrap_or_else(|| run_bg.get(&ch.run).map_or(Color::new(255, 255, 255), |(_, c)| *c));
-                    placed_spaces.push((col, row, bg));
+                    placed_spaces.push((col, row, marked.get(&i).copied().unwrap_or(bg)));
                 }
                 continue;
             }
@@ -390,12 +425,15 @@ impl Screen {
             let bg = ch.bg.unwrap_or_else(|| run_bg.get(&ch.run).map_or(Color::new(255, 255, 255), |(_, c)| *c));
             let fg = field_colors.get(&ch.run).map_or(ch.fg, |&(fg, _)| fg);
             let fg = if ch.flags & TEXT_DIM != 0 { fg.avg_with(bg) } else { fg };
-            placed.push((ch, fg, col, row, width, bg, first_col, last_col, first_row, last_row));
+            // A find match colors the character's own cells; the rest of its
+            // glyph cells (a tall line reaches into the row above) keep the page's.
+            let (fg, mark_bg) = marked.get(&i).map_or((fg, bg), |&mark| (FIND_FG, mark));
+            placed.push((ch, fg, col, row, width, bg, first_col, last_col, first_row, last_row, mark_bg));
         }
 
         // 3. Clear every drawn character's glyph cells first, then 4. draw,
         // so clearing one glyph never wipes a character already drawn.
-        for &(_, _, _, _, _, bg, c0, c1, r0, r1) in &placed {
+        for &(_, _, _, _, _, bg, c0, c1, r0, r1, _) in &placed {
             for r in r0..=r1 {
                 for c in c0..=c1 {
                     let cell = &mut cells[at(c, r)];
@@ -413,7 +451,7 @@ impl Screen {
                 }
             }
         }
-        for &(ch, fg, col, row, width, bg, ..) in &placed {
+        for &(ch, fg, col, row, width, .., bg) in &placed {
             if col + width > self.cols {
                 continue;
             }
@@ -519,7 +557,7 @@ mod tests {
         let mut cells = inked(&screen);
         // "ab c" with glyphs narrower than a cell (1 device px apart): no letter lost.
         let text = [ch(0, 0, "a"), ch(1, 0, "b"), ch(2, 0, " "), ch(3, 0, "c"), ch(8, 4, "x")];
-        screen.draw_page_text(&mut cells, &text, 1, 2);
+        screen.draw_page_text(&mut cells, &text, 1, 2, &[]);
         assert_eq!(row_text(&screen, &cells, 1), "ab c");
         assert_eq!(row_text(&screen, &cells, 2), "    x");
     }
@@ -531,7 +569,7 @@ mod tests {
         let mut cells = inked(&screen);
         // Glyphs two cells apart (a large font): consecutive cells.
         let text = [ch(0, 0, "B"), ch(4, 0, "i"), ch(8, 0, "g")];
-        screen.draw_page_text(&mut cells, &text, 1, 2);
+        screen.draw_page_text(&mut cells, &text, 1, 2, &[]);
         assert_eq!(row_text(&screen, &cells, 1), "Big");
     }
 
@@ -545,7 +583,7 @@ mod tests {
         right.run = 1;
         let mut left = ch(0, 0, "L");
         left.run = 2;
-        screen.draw_page_text(&mut cells, &[right, left], 1, 2);
+        screen.draw_page_text(&mut cells, &[right, left], 1, 2, &[]);
         assert_eq!(row_text(&screen, &cells, 1), "L       R");
     }
 
@@ -556,7 +594,7 @@ mod tests {
         let mut cells = inked(&screen);
         // Logical order, drawn right to left: c at 0, b at 1, a at 2 (cells).
         let text = [ch(4, 0, "a"), ch(2, 0, "b"), ch(0, 0, "c")];
-        screen.draw_page_text(&mut cells, &text, 1, 2);
+        screen.draw_page_text(&mut cells, &text, 1, 2, &[]);
         assert_eq!(row_text(&screen, &cells, 1), "cba");
     }
 
@@ -572,7 +610,7 @@ mod tests {
         let mut y = ch(8, 0, "Y");
         y.run = 9;
         text.extend([x, y]);
-        screen.draw_page_text(&mut cells, &text, 1, 2);
+        screen.draw_page_text(&mut cells, &text, 1, 2, &[]);
         assert_eq!(row_text(&screen, &cells, 1), "abcXY");
     }
 
@@ -582,7 +620,7 @@ mod tests {
         screen.resize(10, 3);
         // Flat page pixels: a popover covers the text.
         let mut cells = screen.blank(Color::new(255, 255, 255));
-        screen.draw_page_text(&mut cells, &[ch(0, 0, "a")], 1, 2);
+        screen.draw_page_text(&mut cells, &[ch(0, 0, "a")], 1, 2, &[]);
         assert_eq!(row_text(&screen, &cells, 1), "");
     }
 
@@ -592,7 +630,24 @@ mod tests {
         screen.resize(2, 2);
         let mut cells = screen.blank(Color::new(250, 250, 250));
         cells[2].quadrant.0 = Color::new(20, 20, 20); // a dark glyph sample
-        screen.draw_page_text(&mut cells, &[ch(0, 0, "a")], 1, 1);
+        screen.draw_page_text(&mut cells, &[ch(0, 0, "a")], 1, 1, &[]);
         assert_eq!(cells[2].quadrant.1, Color::new(250, 250, 250));
+    }
+
+    #[test]
+    fn find_matches_are_marked_and_the_engine_mark_picks_the_current_one() {
+        let mut screen = Screen::new(File::create("/dev/null").unwrap()).unwrap();
+        screen.resize(8, 2);
+        let mut cells = inked(&screen);
+        // "ab xab": the engine painted its mark under the second "ab".
+        cells[(8 + 4) as usize].quadrant.1 = FIND_MARK;
+        let text: Vec<TextChar> = "ab xab".chars().enumerate().map(|(i, c)| ch(i as i32 * 2, 0, &c.to_string())).collect();
+        screen.draw_page_text(&mut cells, &text, 1, 1, &[vec![0, 1], vec![4, 5]]);
+        let bg = |col: usize| cells[8 + col].quadrant.0;
+        assert_eq!((bg(0), bg(1)), (FIND_OTHER_BG, FIND_OTHER_BG));
+        assert_eq!((bg(4), bg(5)), (FIND_CURRENT_BG, FIND_CURRENT_BG));
+        assert_eq!(cells[8 + 4].grapheme.as_ref().unwrap().color, FIND_FG);
+        // The mark is not taken for the background of the rest of the line.
+        assert_ne!(bg(3), FIND_MARK);
     }
 }

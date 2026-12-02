@@ -4,6 +4,7 @@
 pub mod abi;
 pub mod app;
 pub mod bookmarks;
+pub mod find;
 pub mod gfx;
 pub mod images;
 pub mod input;

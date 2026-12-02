@@ -5,14 +5,16 @@
 //! click to close it, + for a new tab), 1 navigation buttons and the address
 //! field (click it, or Ctrl+L, Alt+D or F6, to type a URL or search), 2..rows-1
 //! the page, rows-1 the status line (page title, link under the mouse,
-//! notices). Mouse first: every action has a button; keys are a second
-//! path.
+//! notices), or the find bar (Ctrl+F, F3: the query, the match count, ↑ ↓
+//! for the previous and next match, × to close). Mouse first: every action
+//! has a button; keys are a second path.
 
 use std::time::{Duration, Instant};
 
 use crate::gfx::{Color, Point};
-use crate::input::{self, Input, Key, MouseKind, ALT, CTRL};
+use crate::input::{self, Input, Key, MouseKind, ALT, CTRL, SHIFT};
 use crate::bookmarks::Bookmarks;
+use crate::find;
 use crate::menu::{self, Action, Menu, Target};
 use crate::images::MediaRect;
 use crate::screen::{Frame, Screen, TextChar, CELL_H, CELL_W};
@@ -49,7 +51,19 @@ pub mod kind {
     pub const ACTIVATE_TAB: u32 = 16;
     pub const DOWNLOAD: u32 = 17;
     pub const MEDIA: u32 = 18;
+    pub const FIND: u32 = 19;
 }
+
+/// TETRON_MSG_FIND's a: search for the text, the next or previous match, end.
+pub mod find_step {
+    pub const SEARCH: i32 = 0;
+    pub const NEXT: i32 = 1;
+    pub const PREVIOUS: i32 = -1;
+    pub const END: i32 = 2;
+}
+
+/// Cells of the find bar's query field.
+const FIND_FIELD_WIDTH: u32 = 30;
 
 /// First row of the page: below the tab strip and the navigation row.
 const PAGE_TOP: u32 = 2;
@@ -86,6 +100,10 @@ enum Button {
     Tab(u32),
     CloseTab(u32),
     NewTab,
+    FindField,
+    FindPrevious,
+    FindNext,
+    FindClose,
 }
 
 #[derive(Default)]
@@ -121,6 +139,52 @@ impl Editor {
         self.text.insert(self.cursor, c);
         self.cursor += 1;
     }
+
+    fn text(&self) -> String {
+        self.text.iter().collect()
+    }
+
+    /// The editing keys both fields share. Some(whether the text changed)
+    /// when the key was one of them.
+    fn edit(&mut self, ch: char, key: Key, mods: u32) -> Option<bool> {
+        let before = self.text.clone();
+        match key {
+            Key::Backspace | Key::Delete if self.selected => self.replace_selection(),
+            Key::Backspace if self.cursor > 0 => {
+                self.cursor -= 1;
+                self.text.remove(self.cursor);
+            }
+            Key::Delete if self.cursor < self.text.len() => {
+                self.text.remove(self.cursor);
+            }
+            Key::Backspace | Key::Delete => (),
+            Key::Left | Key::Home => {
+                self.cursor = if key == Key::Home || self.selected { 0 } else { self.cursor.saturating_sub(1) };
+                self.selected = false;
+            }
+            Key::Right | Key::End => {
+                self.cursor = if key == Key::End || self.selected { self.text.len() } else { (self.cursor + 1).min(self.text.len()) };
+                self.selected = false;
+            }
+            Key::None if mods & CTRL != 0 && ch == 'a' => self.selected = true,
+            Key::None if mods & CTRL != 0 && ch == 'u' => {
+                self.text.clear();
+                self.cursor = 0;
+                self.selected = false;
+            }
+            Key::None if mods & (CTRL | ALT) == 0 && !ch.is_control() => self.insert(ch),
+            _ => return None,
+        }
+        Some(self.text != before)
+    }
+}
+
+/// The find bar: the query, whether keys go to it, and the engine's answer
+/// (current match from 0, and the count when known).
+struct FindBar {
+    editor: Editor,
+    focused: bool,
+    result: Option<(u32, Option<u32>)>,
 }
 
 pub struct App {
@@ -148,6 +212,8 @@ pub struct App {
     /// Where the switch saves its choice (None: not saved, as in tests).
     images_choice: Option<std::path::PathBuf>,
     editor: Option<Editor>,
+    /// Find in page, while its bar is open.
+    find: Option<FindBar>,
     notice: Option<(String, Instant)>,
     /// Hit areas from the last render: row, columns start..end.
     buttons: Vec<(u32, u32, u32, Button)>,
@@ -182,6 +248,7 @@ impl App {
             images_available: false,
             images_choice: None,
             editor: None,
+            find: None,
             notice: None,
             buttons: Vec::new(),
             outbox: Vec::new(),
@@ -234,6 +301,8 @@ impl App {
             return;
         }
         let first = self.active == 0;
+        // Find is per page: the bar closes with the tab it searched.
+        self.close_find();
         self.active = tab;
         // The new tab's frame and text come next; do not show the old ones.
         self.frame = None;
@@ -467,6 +536,7 @@ impl App {
             Action::Reload => self.send(Msg { kind: kind::RELOAD, ..Default::default() }),
             Action::Media(a) => self.send(Msg { kind: kind::MEDIA, a, ..Default::default() }),
             Action::Bookmark => self.bookmark_page(),
+            Action::Find => self.open_find(),
         }
     }
 
@@ -524,6 +594,71 @@ impl App {
         self.notice = Some((text, Instant::now()))
     }
 
+    /// Open the find bar, or focus it, with its query selected (typing
+    /// replaces it; Enter finds it again).
+    fn open_find(&mut self) {
+        self.editor = None;
+        match self.find.as_mut() {
+            Some(find) => {
+                find.focused = true;
+                find.editor.selected = !find.editor.text.is_empty();
+            }
+            None => self.find = Some(FindBar { editor: Editor { text: Vec::new(), cursor: 0, selected: false }, focused: true, result: None }),
+        }
+    }
+
+    /// Close the find bar; the engine leaves the current match selected.
+    fn close_find(&mut self) {
+        if self.find.take().is_some() {
+            let tab = self.active;
+            self.send(Msg { kind: kind::FIND, tab, a: find_step::END, ..Default::default() });
+        }
+    }
+
+    /// The query changed: search again from the start.
+    fn find_query_changed(&mut self) {
+        let Some(find) = self.find.as_mut() else { return };
+        find.result = None;
+        let text = find.editor.text();
+        self.send(Msg { kind: kind::FIND, a: find_step::SEARCH, text: Some(text), ..Default::default() });
+    }
+
+    /// Next (or previous) match; opens the bar when it is closed.
+    fn find_step(&mut self, step: i32) {
+        match &self.find {
+            Some(find) if !find.editor.text.is_empty() => self.send(Msg { kind: kind::FIND, a: step, ..Default::default() }),
+            _ => self.open_find(),
+        }
+    }
+
+    /// The engine's answer to a search or step: the current match (from 0)
+    /// and the count, or None while it is not known.
+    pub fn set_find_result(&mut self, tab: u32, current: u32, total: Option<u32>) {
+        if tab == self.active {
+            if let Some(find) = self.find.as_mut() {
+                find.result = Some((current, total));
+            }
+        }
+    }
+
+    /// Keys while the find bar has focus.
+    fn find_key(&mut self, ch: char, key: Key, mods: u32) {
+        let Some(find) = self.find.as_mut() else { return };
+        match key {
+            Key::Escape => self.close_find(),
+            Key::Enter | Key::Down => self.find_step(if mods & SHIFT != 0 { find_step::PREVIOUS } else { find_step::NEXT }),
+            Key::Up => self.find_step(find_step::PREVIOUS),
+            Key::F(3) => self.find_step(if mods & SHIFT != 0 { find_step::PREVIOUS } else { find_step::NEXT }),
+            Key::None if mods & CTRL != 0 && ch == 'f' => find.editor.selected = !find.editor.text.is_empty(),
+            Key::None if mods & CTRL != 0 && ch == 'q' => self.quit(),
+            _ => {
+                if find.editor.edit(ch, key, mods) == Some(true) {
+                    self.find_query_changed();
+                }
+            }
+        }
+    }
+
     /// Page device pixel position of the middle of a terminal cell.
     fn page_px(&self, col: u32, row: u32) -> (i32, i32) {
         let row = row.saturating_sub(PAGE_TOP);
@@ -538,9 +673,13 @@ impl App {
     pub fn handle(&mut self, event: Input) {
         match event {
             Input::Key { ch, key, mods } => self.key(ch, key, mods),
-            Input::Paste(text) => match self.editor.as_mut() {
-                Some(editor) => text.chars().filter(|c| !c.is_control()).for_each(|c| editor.insert(c)),
-                None => self.send(Msg { kind: kind::PASTE, text: Some(text), ..Default::default() }),
+            Input::Paste(text) => match (self.editor.as_mut(), self.find.as_mut().filter(|f| f.focused)) {
+                (Some(editor), _) => text.chars().filter(|c| !c.is_control()).for_each(|c| editor.insert(c)),
+                (None, Some(find)) => {
+                    text.chars().filter(|c| !c.is_control()).for_each(|c| find.editor.insert(c));
+                    self.find_query_changed();
+                }
+                (None, None) => self.send(Msg { kind: kind::PASTE, text: Some(text), ..Default::default() }),
             },
             Input::Mouse { kind: mouse, button, col, row, mods } => self.mouse(mouse, button, col, row, mods),
             Input::Wheel { col, row, dx, dy, mods } => {
@@ -575,6 +714,10 @@ impl App {
             Button::Tab(tab) => self.send(Msg { kind: kind::ACTIVATE_TAB, tab, ..Default::default() }),
             Button::CloseTab(tab) => self.close_tab(tab),
             Button::NewTab => self.new_tab(),
+            Button::FindField => self.open_find(),
+            Button::FindPrevious => self.find_step(find_step::PREVIOUS),
+            Button::FindNext => self.find_step(find_step::NEXT),
+            Button::FindClose => self.close_find(),
             _ => (),
         }
     }
@@ -599,6 +742,9 @@ impl App {
         let text: Vec<char> = if url == "about:blank" || *url == self.start_url { Vec::new() } else { url.chars().collect() };
         let cursor = text.len();
         self.editor = Some(Editor { text, cursor, selected: true });
+        if let Some(find) = self.find.as_mut() {
+            find.focused = false;
+        }
     }
 
     fn mouse(&mut self, mouse: MouseKind, button: u32, col: u32, row: u32, mods: u32) {
@@ -624,13 +770,21 @@ impl App {
             }
             return;
         }
-        // Status line: nothing to click yet.
+        // Status line: the find bar's field and buttons, on release of the left button.
         if row == self.size.rows - 1 {
+            let hit = self.buttons.iter().find(|(r, start, end, _)| *r == row && col >= *start && col < *end).map(|b| b.3);
+            if let (MouseKind::Up, input::LEFT, Some(b)) = (mouse, button, hit) {
+                self.press(b);
+            }
             return;
         }
-        // Page: a click there ends URL editing, as in a desktop browser.
+        // Page: a click there ends URL editing, as in a desktop browser, and
+        // gives keys back to the page (the find bar stays open).
         if mouse == MouseKind::Down {
             self.editor = None;
+            if let Some(find) = self.find.as_mut() {
+                find.focused = false;
+            }
         }
         // A middle click on a link opens it in a background tab. The link is
         // the one under the mouse, which Ladybird reports on hover (its own
@@ -666,23 +820,6 @@ impl App {
                     }
                 }
                 Key::Escape => self.editor = None,
-                Key::Backspace | Key::Delete if editor.selected => editor.replace_selection(),
-                Key::Backspace if editor.cursor > 0 => {
-                    editor.cursor -= 1;
-                    editor.text.remove(editor.cursor);
-                }
-                Key::Delete if editor.cursor < editor.text.len() => {
-                    editor.text.remove(editor.cursor);
-                }
-                Key::Left | Key::Home => {
-                    editor.cursor = if key == Key::Home || editor.selected { 0 } else { editor.cursor.saturating_sub(1) };
-                    editor.selected = false;
-                }
-                Key::Right | Key::End => {
-                    editor.cursor = if key == Key::End || editor.selected { editor.text.len() } else { (editor.cursor + 1).min(editor.text.len()) };
-                    editor.selected = false;
-                }
-                Key::None if mods & CTRL != 0 && ch == 'a' => editor.selected = true,
                 // Ctrl+C copies the field's text (all of it: the field selects
                 // all or nothing); Ctrl+X also clears it when it is selected.
                 Key::None if mods & CTRL != 0 && (ch == 'c' || ch == 'x') => {
@@ -694,15 +831,14 @@ impl App {
                         self.run(Action::Copy(text));
                     }
                 }
-                Key::None if mods & CTRL != 0 && ch == 'u' => {
-                    editor.text.clear();
-                    editor.cursor = 0;
-                    editor.selected = false;
-                }
                 Key::None if mods & CTRL != 0 && ch == 'q' => self.quit(),
-                Key::None if mods & (CTRL | ALT) == 0 && !ch.is_control() => editor.insert(ch),
-                _ => (),
+                Key::None if mods & CTRL != 0 && ch == 'f' => self.open_find(),
+                _ => drop(editor.edit(ch, key, mods)),
             }
+            return;
+        }
+        if self.find.as_ref().is_some_and(|f| f.focused) {
+            self.find_key(ch, key, mods);
             return;
         }
 
@@ -713,6 +849,9 @@ impl App {
             (Key::None, 'r', CTRL) => self.send(Msg { kind: kind::RELOAD, ..Default::default() }),
             (Key::None, 't', CTRL) => self.new_tab(),
             (Key::None, 'd', CTRL) => self.toggle_bookmark(),
+            (Key::None, 'f', CTRL) => self.open_find(),
+            (Key::F(3), _, 0) => self.find_step(find_step::NEXT),
+            (Key::F(3), _, SHIFT) => self.find_step(find_step::PREVIOUS),
             (Key::None, 'w', CTRL) => self.close_tab(self.active),
             (Key::PageDown, _, CTRL) | (Key::Tab, _, CTRL) => self.cycle_tab(1),
             (Key::PageUp, _, CTRL) => self.cycle_tab(-1),
@@ -759,7 +898,8 @@ impl App {
             }
             _ => screen.clear_pictures(),
         }
-        screen.draw_page_text(&mut cells, &self.text, PAGE_TOP, self.page_rows());
+        let marks = self.find.as_ref().map_or(Vec::new(), |f| find::matches(&self.text, &f.editor.text()));
+        screen.draw_page_text(&mut cells, &self.text, PAGE_TOP, self.page_rows(), &marks);
         self.buttons.clear();
 
         // Tab strip: each tab its title and a ×, then +.
@@ -838,15 +978,50 @@ impl App {
             }
         }
 
-        // Status line: a recent notice, or the link under the mouse, or the page title.
+        // Status line: the find bar when open, then a recent notice, or the
+        // link under the mouse, or the page title.
         let row = self.size.rows - 1;
         screen.fill(&mut cells, 0, row, cols, STATUS_BG);
+        let mut x = 1;
+        if let Some(find) = &self.find {
+            x += screen.draw_text(&mut cells, x, row, "Find ", STATUS_FG, STATUS_BG, cols.saturating_sub(x));
+            let width = FIND_FIELD_WIDTH.min(cols.saturating_sub(x + 12));
+            screen.fill(&mut cells, x, row, width, FIELD_BG);
+            self.buttons.push((row, x, x + width, Button::FindField));
+            let room = width.saturating_sub(2);
+            let editor = &find.editor;
+            let start = editor.cursor.saturating_sub(room as usize);
+            let shown: String = editor.text[start..].iter().collect();
+            let (fg, bg) = if editor.selected && !editor.text.is_empty() { (SELECTION_FG, SELECTION_BG) } else { (FIELD_FG, FIELD_BG) };
+            screen.draw_text(&mut cells, x + 1, row, &shown, fg, bg, room);
+            if find.focused && cursor.is_none() {
+                cursor = Some(Point::new((x + 1 + (editor.cursor - start) as u32) as i32, row as i32));
+            }
+            x += width + 1;
+            let count = match find.result {
+                _ if editor.text.is_empty() => String::new(),
+                Some((_, Some(0))) => "No matches".into(),
+                Some((current, Some(total))) => format!("{} of {total}", current + 1),
+                _ => String::new(),
+            };
+            let no_match = matches!(find.result, Some((_, Some(0))));
+            for (label, button) in [(" ↑ ", Button::FindPrevious), (" ↓ ", Button::FindNext), (" × ", Button::FindClose)] {
+                let width = screen.draw_text(&mut cells, x, row, label, BAR_FG, STATUS_BG, cols.saturating_sub(x));
+                self.buttons.push((row, x, x + width, button));
+                x += width;
+            }
+            x += 1;
+            if !count.is_empty() {
+                x += screen.draw_text(&mut cells, x, row, &count, if no_match { NOTICE_FG } else { STATUS_FG }, STATUS_BG, cols.saturating_sub(x)) + 2;
+            }
+        }
+        let room = cols.saturating_sub(x);
         if let Some((text, _)) = self.notice.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(5)) {
-            screen.draw_text(&mut cells, 1, row, text, NOTICE_FG, STATUS_BG, cols - 1);
+            screen.draw_text(&mut cells, x, row, text, NOTICE_FG, STATUS_BG, room);
         } else if let Some(link) = &self.page().hovered_link {
-            screen.draw_text(&mut cells, 1, row, link, STATUS_FG, STATUS_BG, cols - 1);
+            screen.draw_text(&mut cells, x, row, link, STATUS_FG, STATUS_BG, room);
         } else {
-            screen.draw_text(&mut cells, 1, row, &self.page().title, STATUS_FG, STATUS_BG, cols - 1);
+            screen.draw_text(&mut cells, x, row, &self.page().title, STATUS_FG, STATUS_BG, room);
         }
 
         if let Some(menu) = &self.menu {
@@ -930,6 +1105,89 @@ mod tests {
         let mut app = app();
         app.handle(Input::Key { ch: 'x', key: Key::None, mods: 0 });
         assert_eq!(app.take_messages(), [Msg { kind: kind::KEY, a: 'x' as i32, ..Default::default() }]);
+    }
+}
+
+#[cfg(test)]
+mod find_tests {
+    use super::*;
+
+    fn app() -> App {
+        let mut app = App::new(TermSize { cols: 80, rows: 24, width_px: 640, height_px: 384 }, "https://example.org/");
+        app.tab_opened(1, true);
+        app.set_page_state(1, "https://example.org/".into(), "Example".into(), false, false, false);
+        app.take_messages();
+        app
+    }
+
+    fn key(app: &mut App, ch: char, key: Key, mods: u32) {
+        app.handle(Input::Key { ch, key, mods });
+    }
+
+    fn find(a: i32, text: Option<&str>) -> Msg {
+        Msg { kind: kind::FIND, a, text: text.map(str::to_owned), ..Default::default() }
+    }
+
+    #[test]
+    fn ctrl_f_typing_steps_and_escape() {
+        let mut app = app();
+        key(&mut app, 'f', Key::None, CTRL);
+        key(&mut app, 'a', Key::None, 0);
+        key(&mut app, 'b', Key::None, 0);
+        assert_eq!(app.take_messages(), [find(find_step::SEARCH, Some("a")), find(find_step::SEARCH, Some("ab"))]);
+        key(&mut app, '\0', Key::Enter, 0);
+        key(&mut app, '\0', Key::Up, 0);
+        key(&mut app, '\0', Key::Left, 0);
+        assert_eq!(app.take_messages(), [find(find_step::NEXT, None), find(find_step::PREVIOUS, None)]);
+        key(&mut app, '\0', Key::Escape, 0);
+        assert_eq!(app.take_messages(), [Msg { kind: kind::FIND, tab: 1, a: find_step::END, ..Default::default() }]);
+        assert!(app.find.is_none());
+        // Keys go to the page again.
+        key(&mut app, 'x', Key::None, 0);
+        assert_eq!(app.take_messages()[0].kind, kind::KEY);
+    }
+
+    #[test]
+    fn a_click_on_the_page_gives_keys_back_and_f3_steps() {
+        let mut app = app();
+        key(&mut app, 'f', Key::None, CTRL);
+        key(&mut app, 'a', Key::None, 0);
+        app.handle(Input::Mouse { kind: MouseKind::Down, button: input::LEFT, col: 5, row: 5, mods: 0 });
+        app.take_messages();
+        key(&mut app, 'x', Key::None, 0);
+        key(&mut app, '\0', Key::F(3), 0);
+        key(&mut app, '\0', Key::F(3), SHIFT);
+        let sent = app.take_messages();
+        assert_eq!(sent[0].kind, kind::KEY);
+        assert_eq!(sent[1..], [find(find_step::NEXT, None), find(find_step::PREVIOUS, None)]);
+    }
+
+    #[test]
+    fn the_bar_shows_the_count_and_its_buttons_work() {
+        let mut app = app();
+        let mut screen = Screen::new(std::fs::File::create("/dev/null").unwrap()).unwrap();
+        key(&mut app, 'f', Key::None, CTRL);
+        key(&mut app, 'a', Key::None, 0);
+        app.set_find_result(1, 2, Some(7));
+        app.render(&mut screen).unwrap();
+        app.take_messages();
+        let (_, start, _, _) = *app.buttons.iter().find(|b| b.3 == Button::FindNext).expect("next button");
+        app.handle(Input::Mouse { kind: MouseKind::Down, button: input::LEFT, col: start, row: 23, mods: 0 });
+        app.handle(Input::Mouse { kind: MouseKind::Up, button: input::LEFT, col: start, row: 23, mods: 0 });
+        assert_eq!(app.take_messages(), [find(find_step::NEXT, None)]);
+        let (_, start, _, _) = *app.buttons.iter().find(|b| b.3 == Button::FindClose).expect("close button");
+        app.handle(Input::Mouse { kind: MouseKind::Up, button: input::LEFT, col: start, row: 23, mods: 0 });
+        assert!(app.find.is_none());
+    }
+
+    #[test]
+    fn switching_tabs_ends_the_search() {
+        let mut app = app();
+        app.tab_opened(2, false);
+        key(&mut app, 'f', Key::None, CTRL);
+        app.take_messages();
+        app.tab_activated(2);
+        assert_eq!(app.take_messages(), [Msg { kind: kind::FIND, tab: 1, a: find_step::END, ..Default::default() }]);
     }
 }
 

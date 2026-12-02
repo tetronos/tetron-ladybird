@@ -40,6 +40,8 @@ pub enum Action {
     Reload,
     Media(i32),
     Bookmark,
+    /// Open the find bar.
+    Find,
 }
 
 pub struct Menu {
@@ -101,6 +103,7 @@ impl Menu {
                 items.push(("Forward".into(), Action::Forward));
             }
             items.push(("Reload".into(), Action::Reload));
+            items.push(("Find in page".into(), Action::Find));
             items.push(("Bookmark this page".into(), Action::Bookmark));
             items.push(("Copy page address".into(), Action::Copy(page_url.to_owned())));
             items.push(("Open page in default app".into(), Action::OpenInApp(page_url.to_owned())));
