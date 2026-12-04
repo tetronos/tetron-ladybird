@@ -8,15 +8,32 @@ project(tetron-ladybird LANGUAGES C CXX)
 # (ladybird/Meta/CMake/compile_options.cmake).
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-add_compile_options(-fno-exceptions -fsigned-char -march=x86-64-v2 -Wall -Wextra
+add_compile_options(-fno-exceptions -fsigned-char -Wall -Wextra
     -Wno-unqualified-std-cast-call -Wno-user-defined-literals -Wno-invalid-offsetof
     -Wno-implicit-const-int-float-conversion -Wno-unused-parameter -Wno-unknown-warning-option)
+# CPU baseline, the same as Ladybird's LADYBIRD_BASELINE_CPU_TARGET (set by
+# scripts/ladybird-build.sh), so the release runs on any machine of its arch.
+if (APPLE AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64")
+    add_compile_options(-mcpu=apple-m1)
+elseif (CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+    add_compile_options(-march=armv8.2-a)
+elseif (CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+    add_compile_options(-march=x86-64-v2)
+endif()
 
-# Ladybird's exported package names OpenSSL::Crypto and Vulkan::Headers but
-# does not load them; find them first, from Ladybird's vcpkg tree.
-list(APPEND CMAKE_PREFIX_PATH "${CMAKE_SOURCE_DIR}/ladybird/Build/release/vcpkg_installed/x64-linux-dynamic")
+# Ladybird's exported package names OpenSSL::Crypto and (not on Apple)
+# Vulkan::Headers but does not load them; find them first, from Ladybird's
+# vcpkg tree. The triplet (x64-linux-dynamic, arm64-linux-dynamic, ...) is the
+# one Ladybird's build chose.
+load_cache("${CMAKE_SOURCE_DIR}/ladybird/Build/release" READ_WITH_PREFIX LADYBIRD_ VCPKG_TARGET_TRIPLET)
+if (NOT LADYBIRD_VCPKG_TARGET_TRIPLET)
+    message(FATAL_ERROR "No VCPKG_TARGET_TRIPLET in ladybird/Build/release/CMakeCache.txt; run scripts/ladybird-build.sh")
+endif()
+list(APPEND CMAKE_PREFIX_PATH "${CMAKE_SOURCE_DIR}/ladybird/Build/release/vcpkg_installed/${LADYBIRD_VCPKG_TARGET_TRIPLET}")
 find_package(OpenSSL REQUIRED)
-find_package(VulkanHeaders CONFIG REQUIRED)
+if (NOT APPLE)
+    find_package(VulkanHeaders CONFIG REQUIRED)
+endif()
 find_package(Lagom REQUIRED)
 
 # The Rust UI as a static library, built by cargo into ui/target.
@@ -58,11 +75,20 @@ target_link_libraries(tetron-ladybird PRIVATE
     tetron_ui pthread dl m
 )
 
-# Installed next to Ladybird's own layout: bin/ beside libexec/ (helper
-# processes) and share/Lagom (resources), which Ladybird finds from the
-# executable's location.
+# Installed next to Ladybird's own layout, which Ladybird finds from the
+# executable's location. Linux: bin/ beside libexec/ (helper processes) and
+# share/Lagom (resources). macOS: helpers are looked up only in the program's
+# own directory and resources in ../Resources, so the binary goes into
+# Ladybird's bundle, beside WebContent and the rest, and loads the bundled
+# libraries from ../lib.
 include(GNUInstallDirs)
-set_target_properties(tetron-ladybird PROPERTIES INSTALL_RPATH "$ORIGIN:$ORIGIN/../lib")
-install(TARGETS tetron-ladybird RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-# "Play ... in video player": mpv with yt-dlp, beside the binary.
-install(PROGRAMS packaging/tetron-ladybird-play DESTINATION ${CMAKE_INSTALL_BINDIR})
+if (APPLE)
+    set_target_properties(tetron-ladybird PROPERTIES INSTALL_RPATH "@executable_path/../lib")
+    install(TARGETS tetron-ladybird RUNTIME DESTINATION bundle/Ladybird.app/Contents/MacOS)
+else()
+    set_target_properties(tetron-ladybird PROPERTIES INSTALL_RPATH "$ORIGIN:$ORIGIN/../lib")
+    install(TARGETS tetron-ladybird RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+    # "Play ... in video player": mpv with yt-dlp in a tetron-wm window, beside
+    # the binary (tetron-wm is Linux only).
+    install(PROGRAMS packaging/tetron-ladybird-play DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()

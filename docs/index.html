@@ -8,7 +8,7 @@
 <link rel="apple-touch-icon" href="images/icon.png">
 <script>try{var t=localStorage.getItem("theme");document.documentElement.setAttribute("data-theme",t==="dark"?"dark":"light")}catch(e){}</script>
 <title>tetron-ladybird: the Ladybird web engine in your terminal</title>
-<meta name="description" content="A web browser for the terminal built on the Ladybird engine: tabs, bookmarks, mouse and keys, and pictures and video as real pixels on Kitty graphics terminals. Open source, for Linux.">
+<meta name="description" content="A web browser for the terminal built on the Ladybird engine: tabs, bookmarks, mouse and keys, and pictures and video as real pixels on Kitty graphics terminals. Open source, for Linux (amd64, arm64 and Raspberry Pi 5) and macOS on Apple silicon.">
 <style>
   :root { --bg:#0e1116; --surface:#161b22; --fg:#e6eaf0; --muted:#98a3b1; --border:#2a323d; --accent:#7ee0b0; --accent-2:#8fb8dc;
     --mono:ui-monospace,"SF Mono","JetBrains Mono",Menlo,Consolas,monospace; --sans:system-ui,-apple-system,"Segoe UI",sans-serif; color-scheme:dark; }
@@ -104,13 +104,17 @@
 </div></section>
 <section id="install"><div class="wrap">
 <h2>Install</h2>
-<p>Linux amd64, Debian 13 or Ubuntu 24.04 and later. Install from the tetronos apt repository:</p>
+<p>Linux amd64 and arm64 (Raspberry Pi 5), Debian 13 or Ubuntu 24.04 and later. Install from the tetronos apt repository:</p>
 <pre>sudo curl -fsSLo /usr/share/keyrings/tetronos-archive-keyring.gpg https://tetronos.github.io/apt/tetronos-archive-keyring.gpg
 sudo curl -fsSLo /etc/apt/sources.list.d/tetronos.sources https://tetronos.github.io/apt/tetronos.sources
 sudo apt update &amp;&amp; sudo apt install tetron-ladybird</pre>
 <p>Or download the <code>.deb</code> or the zip from the <a href="https://github.com/tetronos/tetron-ladybird/releases">releases page</a>. The zip runs from any folder:</p>
 <pre>tetron-ladybird/bin/tetron-ladybird https://en.wikipedia.org/</pre>
-<p>Run it with no address for the start page with your bookmarks. The <a href="https://github.com/tetronos/tetron-ladybird#readme">README</a> lists every key, option and setting, and how to build it from source with Docker.</p>
+<p>macOS on Apple silicon: download and unpack the archive with curl (a file saved by a web browser needs <code>xattr -dr com.apple.quarantine tetron-ladybird</code> first, since the program is not notarized):</p>
+<pre>curl -LO https://github.com/tetronos/tetron-ladybird/releases/latest/download/tetron-ladybird.macos-arm64.tar.gz
+tar -xzf tetron-ladybird.macos-arm64.tar.gz
+tetron-ladybird/bin/tetron-ladybird https://en.wikipedia.org/</pre>
+<p>Run it with no address for the start page with your bookmarks. The <a href="https://github.com/tetronos/tetron-ladybird#readme">README</a> lists every key, option and setting, and how to build it from source (Docker on Linux, natively on macOS).</p>
 </div></section>
 <section><div class="wrap"><div class="card"><h3>Early development</h3><p>Usable for reading and browsing. The Ladybird engine is pre-alpha, so some sites break. Text inside iframes is not shown as text, and CSS background pictures stay cells. YouTube stops playing inside the engine after about 28 seconds; use Play in video player. tetron-ladybird is not an official Ladybird product; it is a separate program built on the <a href="https://ladybird.org/">Ladybird</a> engine.</p></div></div></section>
 </main>
