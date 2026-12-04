@@ -110,10 +110,13 @@ sudo curl -fsSLo /etc/apt/sources.list.d/tetronos.sources https://tetronos.githu
 sudo apt update &amp;&amp; sudo apt install tetron-ladybird</pre>
 <p>Or download the <code>.deb</code> or the zip from the <a href="https://github.com/tetronos/tetron-ladybird/releases">releases page</a>. The zip runs from any folder:</p>
 <pre>tetron-ladybird/bin/tetron-ladybird https://en.wikipedia.org/</pre>
-<p>macOS on Apple silicon: download and unpack the archive with curl (a file saved by a web browser needs <code>xattr -dr com.apple.quarantine tetron-ladybird</code> first, since the program is not notarized):</p>
+<p>macOS on Apple silicon: download with curl, unpack to <code>/usr/local/lib</code> and link the command into <code>/usr/local/bin</code>, which is on the default PATH (a file saved by a web browser needs <code>xattr -dr com.apple.quarantine</code> on it first, since the program is not notarized). The same commands upgrade it:</p>
 <pre>curl -LO https://github.com/tetronos/tetron-ladybird/releases/latest/download/tetron-ladybird.macos-arm64.tar.gz
-tar -xzf tetron-ladybird.macos-arm64.tar.gz
-tetron-ladybird/bin/tetron-ladybird https://en.wikipedia.org/</pre>
+sudo mkdir -p /usr/local/lib /usr/local/bin
+sudo rm -rf /usr/local/lib/tetron-ladybird
+sudo tar -xzf tetron-ladybird.macos-arm64.tar.gz --no-same-owner -C /usr/local/lib
+sudo ln -sf /usr/local/lib/tetron-ladybird/bin/tetron-ladybird /usr/local/bin/tetron-ladybird
+tetron-ladybird https://en.wikipedia.org/</pre>
 <p>Run it with no address for the start page with your bookmarks. The <a href="https://github.com/tetronos/tetron-ladybird#readme">README</a> lists every key, option and setting, and how to build it from source (Docker on Linux, natively on macOS).</p>
 </div></section>
 <section><div class="wrap"><div class="card"><h3>Early development</h3><p>Usable for reading and browsing. The Ladybird engine is pre-alpha, so some sites break. Text inside iframes is not shown as text, and CSS background pictures stay cells. YouTube stops playing inside the engine after about 28 seconds; use Play in video player. tetron-ladybird is not an official Ladybird product; it is a separate program built on the <a href="https://ladybird.org/">Ladybird</a> engine.</p></div></div></section>

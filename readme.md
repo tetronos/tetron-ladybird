@@ -16,15 +16,18 @@ sudo apt install tetron-ladybird
 
 Or download the `.deb` or the zip from the [releases](https://github.com/tetronos/tetron-ladybird/releases). The zip runs from any folder: `tetron-ladybird/bin/tetron-ladybird`. The package installs to `/usr/lib/tetron-ladybird`, about 230 MB unpacked (the Ladybird engine, its helper processes and bundled libraries such as FFmpeg). The arm64 build needs an Armv8.2 CPU: Raspberry Pi 5 yes, Raspberry Pi 4 not yet.
 
-On macOS (Apple silicon), download `tetron-ladybird.macos-arm64.tar.gz` from the [releases](https://github.com/tetronos/tetron-ladybird/releases) with curl and unpack it anywhere:
+On macOS (Apple silicon), download `tetron-ladybird.macos-arm64.tar.gz` from the [releases](https://github.com/tetronos/tetron-ladybird/releases) with curl, unpack it to `/usr/local/lib` and link the command into `/usr/local/bin`, which is on the default PATH. The same commands upgrade it:
 
 ```sh
 curl -LO https://github.com/tetronos/tetron-ladybird/releases/latest/download/tetron-ladybird.macos-arm64.tar.gz
-tar -xzf tetron-ladybird.macos-arm64.tar.gz
-tetron-ladybird/bin/tetron-ladybird
+sudo mkdir -p /usr/local/lib /usr/local/bin
+sudo rm -rf /usr/local/lib/tetron-ladybird
+sudo tar -xzf tetron-ladybird.macos-arm64.tar.gz --no-same-owner -C /usr/local/lib
+sudo ln -sf /usr/local/lib/tetron-ladybird/bin/tetron-ladybird /usr/local/bin/tetron-ladybird
+tetron-ladybird
 ```
 
-The program is signed ad hoc, not notarized. A file downloaded with a web browser is quarantined and macOS refuses to open it; clear that once with `xattr -dr com.apple.quarantine tetron-ladybird`. curl does not quarantine. Use a terminal with Kitty graphics (Ghostty, kitty, WezTerm) for pictures as pixels; Terminal.app shows them as cells. Play in video player is not available on macOS (it needs tetron-wm).
+The tree also runs unpacked from any folder (`tetron-ladybird/bin/tetron-ladybird`), and the command works through a symlink from any other PATH folder, such as `~/bin`. The program is signed ad hoc, not notarized. A file downloaded with a web browser is quarantined and macOS refuses to open it; clear that once with `xattr -dr com.apple.quarantine tetron-ladybird`. curl does not quarantine. Use a terminal with Kitty graphics (Ghostty, kitty, WezTerm) for pictures as pixels; Terminal.app shows them as cells. Play in video player is not available on macOS (it needs tetron-wm).
 
 ## Use
 
