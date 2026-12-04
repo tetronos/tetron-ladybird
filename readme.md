@@ -8,13 +8,23 @@ tetron-ladybird is not an official Ladybird product; it is a separate program bu
 
 ## Install
 
-Linux amd64, Debian 13 or Ubuntu 24.04 and later (built against glibc 2.39). From the [TetronOS apt repository](https://github.com/tetronos/tetronos-apt):
+Linux amd64 and arm64 (Raspberry Pi 5), Debian 13 or Ubuntu 24.04 and later (built against glibc 2.39), and macOS on Apple silicon. On Linux, from the [TetronOS apt repository](https://github.com/tetronos/tetronos-apt):
 
 ```sh
 sudo apt install tetron-ladybird
 ```
 
-Or download the `.deb` or the zip from the [releases](https://github.com/tetronos/tetron-ladybird/releases). The zip runs from any folder: `tetron-ladybird/bin/tetron-ladybird`. The package installs to `/usr/lib/tetron-ladybird`, about 230 MB unpacked (the Ladybird engine, its helper processes and bundled libraries such as FFmpeg).
+Or download the `.deb` or the zip from the [releases](https://github.com/tetronos/tetron-ladybird/releases). The zip runs from any folder: `tetron-ladybird/bin/tetron-ladybird`. The package installs to `/usr/lib/tetron-ladybird`, about 230 MB unpacked (the Ladybird engine, its helper processes and bundled libraries such as FFmpeg). The arm64 build needs an Armv8.2 CPU: Raspberry Pi 5 yes, Raspberry Pi 4 not yet.
+
+On macOS (Apple silicon), download `tetron-ladybird.macos-arm64.tar.gz` from the [releases](https://github.com/tetronos/tetron-ladybird/releases) with curl and unpack it anywhere:
+
+```sh
+curl -LO https://github.com/tetronos/tetron-ladybird/releases/latest/download/tetron-ladybird.macos-arm64.tar.gz
+tar -xzf tetron-ladybird.macos-arm64.tar.gz
+tetron-ladybird/bin/tetron-ladybird
+```
+
+The program is signed ad hoc, not notarized. A file downloaded with a web browser is quarantined and macOS refuses to open it; clear that once with `xattr -dr com.apple.quarantine tetron-ladybird`. curl does not quarantine. Use a terminal with Kitty graphics (Ghostty, kitty, WezTerm) for pictures as pixels; Terminal.app shows them as cells. Play in video player is not available on macOS (it needs tetron-wm).
 
 ## Use
 
@@ -37,13 +47,15 @@ Known limits: text inside iframes is not shown as text (for example some cookie 
 
 ## Build
 
-Needs Docker. The Ladybird release used is named in `ladybird.tag`.
+Linux: needs Docker (amd64 or arm64; the build runs in `docker/Dockerfile`). macOS: builds natively, with the Xcode Command Line Tools, rustup and the Homebrew packages `autoconf autoconf-archive automake ccache cmake libtool make nasm ninja pkg-config`. The Ladybird release used is named in `ladybird.tag`.
 
 ```sh
 scripts/ladybird-build.sh      # fetch, build and install Ladybird to build/ladybird-prefix (long, first time)
 scripts/build.sh               # build the UI and adapter, install build/ladybird-prefix/bin/tetron-ladybird
 build/ladybird-prefix/bin/tetron-ladybird https://en.wikipedia.org/
 ```
+
+On macOS the binary is installed beside Ladybird's helpers: `build/ladybird-prefix/bundle/Ladybird.app/Contents/MacOS/tetron-ladybird`.
 
 Logs go to `~/.local/state/tetron-ladybird/log`.
 
@@ -52,9 +64,10 @@ Logs go to `~/.local/state/tetron-ladybird/log`.
 ```sh
 scripts/release-tetron-ladybird.sh   # tests, build, dist/ zip and .deb (mkdeb from ../tetron-packaging)
 scripts/test-tetron-ladybird-deb.sh  # install the .deb in a clean Debian 13 and load a page
+scripts/release-tetron-ladybird-macos.sh  # on a Mac: dist/tetron-ladybird.macos-arm64.tar.gz, checked unpacked
 ```
 
-Then tag `v<version>` (the version in `ui/Cargo.toml`) and attach the four files in `dist/` to the GitHub release. The apt repository picks up the `.deb` from the release. Versions follow the TetronOS suite: 0.15.x until the TetronOS ISO moves everything to 1.x.x.
+The Linux scripts make the files for the machine's architecture (amd64, or arm64 on an arm64 host such as an Apple silicon Mac running Docker). Then tag `v<version>` (the version in `ui/Cargo.toml`) and attach the files from each `dist/` to the GitHub release. The apt repository picks up the `.deb` from the release. Versions follow the TetronOS suite: 0.15.x until the TetronOS ISO moves everything to 1.x.x.
 
 ## License
 
