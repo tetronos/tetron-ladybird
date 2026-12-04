@@ -75,11 +75,20 @@ target_link_libraries(tetron-ladybird PRIVATE
     tetron_ui pthread dl m
 )
 
-# Installed next to Ladybird's own layout: bin/ beside libexec/ (helper
-# processes) and share/Lagom (resources), which Ladybird finds from the
-# executable's location.
+# Installed next to Ladybird's own layout, which Ladybird finds from the
+# executable's location. Linux: bin/ beside libexec/ (helper processes) and
+# share/Lagom (resources). macOS: helpers are looked up only in the program's
+# own directory and resources in ../Resources, so the binary goes into
+# Ladybird's bundle, beside WebContent and the rest, and loads the bundled
+# libraries from ../lib.
 include(GNUInstallDirs)
-set_target_properties(tetron-ladybird PROPERTIES INSTALL_RPATH "$ORIGIN:$ORIGIN/../lib")
-install(TARGETS tetron-ladybird RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-# "Play ... in video player": mpv with yt-dlp, beside the binary.
-install(PROGRAMS packaging/tetron-ladybird-play DESTINATION ${CMAKE_INSTALL_BINDIR})
+if (APPLE)
+    set_target_properties(tetron-ladybird PROPERTIES INSTALL_RPATH "@executable_path/../lib")
+    install(TARGETS tetron-ladybird RUNTIME DESTINATION bundle/Ladybird.app/Contents/MacOS)
+else()
+    set_target_properties(tetron-ladybird PROPERTIES INSTALL_RPATH "$ORIGIN:$ORIGIN/../lib")
+    install(TARGETS tetron-ladybird RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+    # "Play ... in video player": mpv with yt-dlp in a tetron-wm window, beside
+    # the binary (tetron-wm is Linux only).
+    install(PROGRAMS packaging/tetron-ladybird-play DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()

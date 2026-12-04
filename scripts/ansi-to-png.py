@@ -8,12 +8,14 @@ The block characters tetron-browser paints pages with (half and quadrant
 blocks) are drawn as exact rectangles, so the page looks as it does in a
 terminal; other text uses DejaVu Sans Mono. Needs Pillow.
 """
+import os
 import re
 import sys
 
 from PIL import Image, ImageDraw, ImageFont
 
-FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"
+# DejaVu on Linux, Menlo on macOS.
+FONT = next((f for f in ("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", "/System/Library/Fonts/Menlo.ttc") if os.path.exists(f)), None)
 DEF_FG, DEF_BG = (220, 223, 228), (14, 17, 22)
 BASE16 = [(0, 0, 0), (205, 49, 49), (13, 188, 121), (229, 229, 16), (36, 114, 200), (188, 63, 188), (17, 168, 205), (229, 229, 229),
           (102, 102, 102), (241, 76, 76), (35, 209, 139), (245, 245, 67), (59, 142, 234), (214, 112, 214), (41, 184, 219), (255, 255, 255)]

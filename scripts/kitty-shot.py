@@ -50,7 +50,8 @@ def record(url, cols, rows, cw, ch, wait, inputs=()):
     if pid == 0:
         fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, cols * cw, rows * ch))
         env = dict(os.environ, TETRON_LADYBIRD_IMAGES="kitty", COLORTERM="truecolor", TERM="xterm-256color")
-        binary = str(ROOT / "build" / "ladybird-prefix" / "bin" / "tetron-ladybird")
+        # TETRON_LADYBIRD_BIN: another build or layout (the macOS bundle).
+        binary = os.environ.get("TETRON_LADYBIRD_BIN") or str(ROOT / "build" / "ladybird-prefix" / "bin" / "tetron-ladybird")
         os.execve(binary, [binary, url], env)
     out = bytearray()
     start = time.time()

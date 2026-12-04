@@ -104,9 +104,8 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
     TRY(Core::System::close(log_fd));
 
     // 2. The UI and its wake pipe (non-blocking: the UI never waits on us).
-    int wake[2];
-    if (pipe2(wake, O_CLOEXEC | O_NONBLOCK) != 0)
-        return Error::from_syscall("pipe2"sv, errno);
+    // Core::System::pipe2 also covers macOS, which has no pipe2(2) before 27.
+    auto wake = TRY(Core::System::pipe2(O_CLOEXEC | O_NONBLOCK));
     auto* ui = tetron_ui_start(terminal_fd, wake[1], arguments.argc, arguments.argv);
     if (!ui)
         return Error::from_string_literal("cannot start the terminal UI");
