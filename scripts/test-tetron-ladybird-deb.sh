@@ -12,7 +12,10 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 # Default: the .deb for this machine's architecture (the container runs natively).
 case $(uname -m) in aarch64|arm64) arch=arm64 ;; *) arch=amd64 ;; esac
 deb=${1:-$(ls "$root"/dist/tetron-ladybird_*_$arch.deb | tail -1)}
-exec docker run --rm -i -v "$(cd "$(dirname "$deb")" && pwd)/$(basename "$deb"):/t.deb:ro" debian:trixie sh -euc '
+# The image for the .deb's architecture: a debian:trixie pulled for another
+# architecture earlier would otherwise be used and have no matching libc6.
+arch=${deb##*_}; arch=${arch%.deb}
+exec docker run --rm -i --platform linux/$arch --pull missing -v "$(cd "$(dirname "$deb")" && pwd)/$(basename "$deb"):/t.deb:ro" debian:trixie sh -euc '
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq >/dev/null
     apt-get install -y -qq --no-install-recommends /t.deb bsdextrautils procps >/dev/null
