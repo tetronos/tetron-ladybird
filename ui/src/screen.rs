@@ -76,6 +76,21 @@ fn is_find_mark(c: Color) -> bool {
     distance(c, FIND_MARK) < 3 * 40 * 40
 }
 
+/// The engine paints selected text and its background in this color (see
+/// TetronView::apply_mark_styles); the UI draws those characters selected.
+pub const SELECT_MARK: Color = Color::new(0, 255, 128);
+const SELECT_BG: Color = Color::new(51, 102, 204);
+const SELECT_FG: Color = Color::new(255, 255, 255);
+
+fn is_select_mark(c: Color) -> bool {
+    distance(c, SELECT_MARK) < 3 * 40 * 40
+}
+
+/// A sampled color that is a mark of the engine's, not the page's own.
+fn is_mark(c: Color) -> bool {
+    is_find_mark(c) || is_select_mark(c)
+}
+
 /// Squared distance between two colors.
 fn distance(a: Color, b: Color) -> i32 {
     let (dr, dg, db) = (a.r as i32 - b.r as i32, a.g as i32 - b.g as i32, a.b as i32 - b.b as i32);
@@ -274,8 +289,8 @@ impl Screen {
         let (px_w, px_h) = (CELL_W * self.scale, CELL_H * self.scale);
         let at = |col: u32, row: u32| ((top + row) * self.cols + col) as usize;
 
-        // Find in page: each matched character's background.
-        let mut marked: std::collections::HashMap<usize, Color> = std::collections::HashMap::new();
+        // Find in page and selection: each marked character's colors.
+        let mut marked: std::collections::HashMap<usize, (Color, Color)> = std::collections::HashMap::new();
         if !marks.is_empty() {
             let cell_of = |ch: &TextChar| {
                 let (col, row) = (ch.x as u32 / px_w, (ch.y + ch.height / 2) as u32 / px_h);
@@ -287,7 +302,27 @@ impl Screen {
             let current = marks.iter().enumerate().map(|(n, m)| (score(m), n)).filter(|&(s, _)| s > 0).max().map(|(_, n)| n);
             for (n, m) in marks.iter().enumerate() {
                 let bg = if Some(n) == current { FIND_CURRENT_BG } else { FIND_OTHER_BG };
-                marked.extend(m.iter().map(|&i| (i, bg)));
+                marked.extend(m.iter().map(|&i| (i, (FIND_FG, bg))));
+            }
+        }
+        // Selection: characters with the engine's selection mark at their
+        // middle. Only the half of the cell holding the middle counts: a line
+        // that does not sit on whole rows paints its selection over half of
+        // the next row, where another line's text is. Their runs count as
+        // visible: the mark hides their ink.
+        let mut selected_runs = std::collections::HashSet::new();
+        for (i, ch) in text.iter().enumerate() {
+            let middle = ch.y + ch.height / 2;
+            let (col, row) = (ch.x.max(0) as u32 / px_w, middle.max(0) as u32 / px_h);
+            if ch.x < 0 || middle < 0 || col >= self.cols || row >= rows {
+                continue;
+            }
+            // Quadrants: top left, top right, bottom right, bottom left.
+            let (a, b, c, d) = cells[at(col, row)].quadrant;
+            let half = if (middle as u32 % px_h) < px_h / 2 { [a, b] } else { [c, d] };
+            if half.into_iter().any(is_select_mark) {
+                marked.entry(i).or_insert((SELECT_FG, SELECT_BG));
+                selected_runs.insert(ch.run);
             }
         }
         // Cells taken by text drawn so far (page area only).
@@ -339,8 +374,8 @@ impl Screen {
                 field_samples.entry(ch.run).or_default().extend([a, b, c, d]);
                 continue;
             }
-            // The engine's find mark is not the page's background.
-            let samples = || [a, b, c, d].into_iter().filter(|&q| !is_find_mark(q));
+            // The engine's marks are not the page's background.
+            let samples = || [a, b, c, d].into_iter().filter(|&q| !is_mark(q));
             let bg = run_bg.entry(ch.run).or_insert((-1, Color::new(255, 255, 255)));
             for q in samples() {
                 let far = distance(q, ch.fg);
@@ -357,6 +392,10 @@ impl Screen {
                 entry.0 = entry.0.min(l);
                 entry.1 = entry.1.max(l);
             }
+        }
+
+        for run in selected_runs {
+            run_luma.insert(run, (0, 255));
         }
 
         // Field runs: background from the median, text black or white on
@@ -412,7 +451,7 @@ impl Screen {
                 // The gap between two words of a visible run: clear it.
                 if run_luma.get(&ch.run).map_or(false, |(lo, hi)| hi - lo > INK_THRESHOLD) {
                     let bg = ch.bg.unwrap_or_else(|| run_bg.get(&ch.run).map_or(Color::new(255, 255, 255), |(_, c)| *c));
-                    placed_spaces.push((col, row, marked.get(&i).copied().unwrap_or(bg)));
+                    placed_spaces.push((col, row, marked.get(&i).map_or(bg, |m| m.1)));
                 }
                 continue;
             }
@@ -427,7 +466,7 @@ impl Screen {
             let fg = if ch.flags & TEXT_DIM != 0 { fg.avg_with(bg) } else { fg };
             // A find match colors the character's own cells; the rest of its
             // glyph cells (a tall line reaches into the row above) keep the page's.
-            let (fg, mark_bg) = marked.get(&i).map_or((fg, bg), |&mark| (FIND_FG, mark));
+            let (fg, mark_bg) = marked.get(&i).copied().unwrap_or((fg, bg));
             placed.push((ch, fg, col, row, width, bg, first_col, last_col, first_row, last_row, mark_bg));
         }
 
@@ -459,6 +498,23 @@ impl Screen {
                 let cell = &mut cells[at(col + i, row)];
                 cell.quadrant = (bg, bg, bg, bg);
                 cell.grapheme = Some(Arc::new(Grapheme { char: ch.text.clone(), index: i as usize, width: width as usize, color: fg }));
+            }
+        }
+
+        // 5. Selection mark left in cells with no text (the rest of a line
+        // box, half rows): the page's color there, from the same cell or the
+        // cell to the left.
+        for row in 0..rows {
+            let mut left = Color::new(255, 255, 255);
+            for col in 0..self.cols {
+                let cell = &mut cells[at(col, row)];
+                if cell.grapheme.is_none() {
+                    let q = [cell.quadrant.0, cell.quadrant.1, cell.quadrant.2, cell.quadrant.3];
+                    let fill = q.into_iter().find(|&c| !is_select_mark(c)).unwrap_or(left);
+                    let fix = |c: Color| if is_select_mark(c) { fill } else { c };
+                    cell.quadrant = (fix(q[0]), fix(q[1]), fix(q[2]), fix(q[3]));
+                }
+                left = cell.quadrant.0;
             }
         }
     }
@@ -632,6 +688,40 @@ mod tests {
         cells[2].quadrant.0 = Color::new(20, 20, 20); // a dark glyph sample
         screen.draw_page_text(&mut cells, &[ch(0, 0, "a")], 1, 1, &[]);
         assert_eq!(cells[2].quadrant.1, Color::new(250, 250, 250));
+    }
+
+    #[test]
+    fn selected_characters_are_highlighted() {
+        let mut screen = Screen::new(File::create("/dev/null").unwrap()).unwrap();
+        screen.resize(8, 2);
+        let mut cells = inked(&screen);
+        // "ab cd": the engine painted its selection mark over "cd" only.
+        for col in 3..5 {
+            cells[8 + col].quadrant = (SELECT_MARK, SELECT_MARK, SELECT_MARK, SELECT_MARK);
+        }
+        let text: Vec<TextChar> = "ab cd".chars().enumerate().map(|(i, c)| ch(i as i32 * 2, 0, &c.to_string())).collect();
+        screen.draw_page_text(&mut cells, &text, 1, 1, &[]);
+        let bg = |col: usize| cells[8 + col].quadrant.0;
+        assert_eq!((bg(3), bg(4)), (SELECT_BG, SELECT_BG));
+        assert_eq!(cells[8 + 3].grapheme.as_ref().unwrap().color, SELECT_FG);
+        assert_ne!(bg(0), SELECT_BG);
+        assert!(!is_mark(bg(0)), "the mark is not the background of the rest of the line");
+    }
+
+    #[test]
+    fn selection_of_the_next_line_reaching_into_this_row_is_not_this_lines() {
+        let mut screen = Screen::new(File::create("/dev/null").unwrap()).unwrap();
+        screen.resize(4, 3);
+        let mut cells = inked(&screen);
+        // Row 0's characters are at its top half; the selected line below
+        // starts half a row down, so only row 0's bottom half has the mark.
+        let p = (SELECT_MARK, SELECT_MARK);
+        cells[4].quadrant = (Color::new(255, 255, 255), Color::new(255, 255, 255), p.0, p.1);
+        let mut c = ch(0, 0, "a");
+        c.height = 2;
+        screen.draw_page_text(&mut cells, &[c], 1, 2, &[]);
+        assert_ne!(cells[4].quadrant.0, SELECT_BG);
+        assert!(!is_select_mark(cells[4].quadrant.2), "no mark is left on screen");
     }
 
     #[test]

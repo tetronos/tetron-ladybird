@@ -40,11 +40,16 @@ run "
     bdir=Build/\$(echo $preset | tr A-Z a-z)
     mkdir -p \$bdir
     touch \$bdir/CMakeCache.txt
+    # The value is replaced in place: CMake needs an entry after each
+    # //comment line, so deleting an entry would break the cache.
     for kv in $opts; do
         opt=\${kv%=*}
-        grep -v \"^\$opt:BOOL=\" \$bdir/CMakeCache.txt > \$bdir/CMakeCache.txt.new || true
-        mv \$bdir/CMakeCache.txt.new \$bdir/CMakeCache.txt
-        printf '%s:BOOL=%s\\n' \$opt \${kv#*=} >> \$bdir/CMakeCache.txt
+        if grep -q \"^\$opt:BOOL=\" \$bdir/CMakeCache.txt; then
+            sed \"s/^\$opt:BOOL=.*/\$opt:BOOL=\${kv#*=}/\" \$bdir/CMakeCache.txt > \$bdir/CMakeCache.txt.new
+            mv \$bdir/CMakeCache.txt.new \$bdir/CMakeCache.txt
+        else
+            printf '%s:BOOL=%s\\n' \$opt \${kv#*=} >> \$bdir/CMakeCache.txt
+        fi
     done
     # ladybird.py bootstraps vcpkg, builds third-party dependencies and configures
     # the preset build directory (Build/release), then builds everything.

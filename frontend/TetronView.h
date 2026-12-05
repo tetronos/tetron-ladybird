@@ -46,7 +46,7 @@ private:
     void send_page_state();
     void apply_cell_fonts();
     void apply_placeholder_names();
-    void apply_find_style();
+    void apply_mark_styles();
     void apply_viewport();
 
     // Page text comes from the accessibility tree: every text leaf with the
