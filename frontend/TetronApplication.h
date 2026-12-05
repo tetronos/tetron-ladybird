@@ -73,6 +73,20 @@ public:
         notice(error_message);
     }
 
+    // The engine keeps its own clipboard; a copy also goes to the terminal's.
+    virtual void insert_clipboard_item(Web::Clipboard::SystemClipboardItem item) override
+    {
+        if (m_ui) {
+            for (auto const& entry : item.system_clipboard_representations) {
+                if (entry.name == "text/plain"sv && entry.data.has<ByteString>()) {
+                    tetron_ui_copy(m_ui, entry.data.get<ByteString>().characters());
+                    break;
+                }
+            }
+        }
+        WebView::Application::insert_clipboard_item(move(item));
+    }
+
 private:
     void notice(StringView text) const
     {

@@ -250,6 +250,10 @@ void tetron_ui_find_result(tetron_ui*, uint32_t tab, uint32_t current, int32_t t
 /* A short message for the status line (errors, downloads, dialogs for now). */
 void tetron_ui_notice(tetron_ui*, char const* text);
 
+/* Text the page copied (Ctrl+C on a selection, or a script): the UI puts it on
+ * the terminal's clipboard with OSC 52. */
+void tetron_ui_copy(tetron_ui*, char const* text);
+
 #ifdef __cplusplus
 }
 #endif

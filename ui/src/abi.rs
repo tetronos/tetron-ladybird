@@ -73,6 +73,8 @@ enum Event {
     ContextMenu(u32, i32, i32, crate::menu::Target),
     Hover(Option<String>),
     Notice(String),
+    /// Text the page copied (Ctrl+C, a script): onto the clipboard by OSC 52.
+    Copy(String),
     /// Find in page: tab, current match (from 0), count (None: not known).
     Find(u32, u32, Option<u32>),
     Stop,
@@ -323,6 +325,7 @@ pub extern "C" fn tetron_ui_start(terminal_fd: c_int, wake_fd: c_int, argc: c_in
                     Event::ContextMenu(tab, x, y, target) => app.context_menu(tab, x, y, target),
                     Event::Hover(url) => app.set_hovered_link(url),
                     Event::Notice(text) => app.set_notice(text),
+                    Event::Copy(text) => app.copy(text),
                     Event::Find(tab, current, total) => app.set_find_result(tab, current, total),
                     Event::Stop => stop = true,
                 }
@@ -496,6 +499,14 @@ pub extern "C" fn tetron_ui_hovered_link(ptr: *mut TetronUi, _tab: u32, url: *co
 pub extern "C" fn tetron_ui_notice(ptr: *mut TetronUi, text: *const c_char) {
     let Some(ui) = ui(ptr) else { return };
     send(ui, Event::Notice(str_arg(text).unwrap_or_default()));
+}
+
+#[no_mangle]
+pub extern "C" fn tetron_ui_copy(ptr: *mut TetronUi, text: *const c_char) {
+    let Some(ui) = ui(ptr) else { return };
+    if let Some(text) = str_arg(text).filter(|t| !t.is_empty()) {
+        send(ui, Event::Copy(text));
+    }
 }
 
 #[no_mangle]

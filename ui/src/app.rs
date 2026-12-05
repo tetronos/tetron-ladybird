@@ -594,6 +594,11 @@ impl App {
         true
     }
 
+    /// Text the page put on the clipboard: to the terminal's clipboard.
+    pub fn copy(&mut self, text: String) {
+        self.run(Action::Copy(text));
+    }
+
     pub fn set_notice(&mut self, text: String) {
         self.notice = Some((text, Instant::now()))
     }
@@ -1261,6 +1266,13 @@ mod address_tests {
         app.handle(Input::Key { ch: 'x', key: Key::None, mods: CTRL });
         assert!(app.editor.as_ref().is_some_and(|e| e.text.is_empty()), "Ctrl+X clears the selected text");
         assert_eq!(app.terminal_output.len(), 2);
+    }
+
+    #[test]
+    fn page_copy_goes_to_the_terminal_clipboard() {
+        let mut app = app();
+        app.copy("selected words".into());
+        assert_eq!(app.terminal_output, [menu::osc52("selected words")]);
     }
 
     #[test]

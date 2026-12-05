@@ -97,11 +97,13 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
         mark_moving(1000);
         apply_cell_fonts();
         apply_placeholder_names();
+        apply_mark_styles();
     };
     on_load_finish = [this](URL::URL const&) {
         mark_moving(1000);
         apply_cell_fonts();
         apply_placeholder_names();
+        apply_mark_styles();
         send_page_state();
         schedule_text_request();
     };
@@ -134,6 +136,7 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
         // per document; later calls return at once.
         apply_cell_fonts();
         apply_placeholder_names();
+        apply_mark_styles();
         m_whole_tree_pending = true;
         request_accessibility_tree();
     });
@@ -197,13 +200,16 @@ void TetronView::apply_cell_fonts()
     run_javascript(script);
 }
 
-// Find in page: the current match gets a background no page uses (see
-// tetron_ui_find_result), so the UI can tell it from the other matches,
-// which it marks itself. Once per document.
-void TetronView::apply_find_style()
+// Marks the UI reads from the frame, in backgrounds no page uses. Find in
+// page: the current match (see tetron_ui_find_result), so the UI can tell it
+// from the other matches, which it marks itself. Selection: text and
+// background in one color, so every pixel of a selected cell shows it; the UI
+// draws the selected characters highlighted. Once per document.
+void TetronView::apply_mark_styles()
 {
-    run_javascript("(()=>{if(document.__tetronFind)return;document.__tetronFind=1;"
-                   "const s=new CSSStyleSheet();s.replaceSync('::search-text:current{background-color:#ff00ff!important}');"
+    run_javascript("(()=>{if(document.__tetronMarks)return;document.__tetronMarks=1;"
+                   "const s=new CSSStyleSheet();s.replaceSync('::search-text:current{background-color:#ff00ff!important}"
+                   "::selection{background-color:#00ff80!important;color:#00ff80!important}');"
                    "document.adoptedStyleSheets=[...document.adoptedStyleSheets,s];})()"_string);
 }
 
@@ -976,7 +982,7 @@ void TetronView::handle_message(tetron_msg const& msg)
         // Each step scrolls the current match into view.
         switch (msg.a) {
         case TETRON_FIND_SEARCH:
-            apply_find_style();
+            apply_mark_styles();
             find_in_page(Utf16String::from_utf8(StringView { msg.text ? msg.text : "", msg.text ? strlen(msg.text) : 0 }));
             break;
         case TETRON_FIND_NEXT:
