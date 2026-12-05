@@ -142,6 +142,7 @@ impl Menu {
             items.push(("Find in page".into(), Action::Find));
             items.push(("Save screenshot of page".into(), Action::Screenshot));
             items.push(("Bookmark this page".into(), Action::Bookmark));
+            items.push(("History".into(), Action::OpenTab("about:history".into())));
             items.push(("Copy page address".into(), Action::Copy(page_url.to_owned())));
             items.push(("Open page in default app".into(), Action::OpenInApp(page_url.to_owned())));
             if is_web(page_url) {

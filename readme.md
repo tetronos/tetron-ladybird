@@ -43,6 +43,7 @@ tetron-ladybird --help
 - **Drop-down lists** (`<select>`) open as a list below the field, with groups, disabled options and the current choice marked ✓. Click an option, or use Up/Down, PageUp/PageDown, Home/End and Enter; the wheel scrolls a long list; Esc or a click outside closes it unchanged.
 - **Screenshot:** right click the page for Save screenshot of page. The whole page is painted at one pixel per CSS pixel, as a desktop browser at 100%, and saved as a PNG to Downloads; the status line shows the file.
 - **Bookmarks** live in `~/.config/tetron-ladybird/bookmarks.html` (Netscape format). The first run imports tetron-browser's. `--import-bookmarks FILE` and `--export-bookmarks FILE` work with any browser's file.
+- **History:** right click the page for History, or type `about:history`. Visited pages are kept in Ladybird's profile (`History.db` in `~/.local/share/Ladybird/Profiles/`), with a search field and per page or per site removal; Clear browsing data in `about:settings` clears it.
 - **Copy the address:** right click the address field for Copy address or Copy as Markdown link (`[Page title](url)`, for documents); in the field Ctrl+C copies and Ctrl+X cuts.
 - **Copy page text:** drag over text to select it (the selection shows blue), then Ctrl+C or right click and Copy. In most terminals Shift+drag also selects with the terminal's own selection.
 - **Copy** uses OSC 52, so it reaches the clipboard over SSH and in tetron-wm. Terminals that block OSC 52 need it allowed (in tmux: `set -g set-clipboard on`).

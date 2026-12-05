@@ -37,6 +37,9 @@ private:
     virtual void did_accept_presented_backing_store(i32 bitmap_id, Gfx::IntRect damage_rect) override;
     // ^ViewImplementation: right click on the page.
     virtual void did_request_context_menu(WebView::ContextMenuRequest) override;
+    // ^ViewImplementation: browsing history (History.h).
+    virtual void did_visit_page(URL::URL const&, Optional<String> const& title, WebView::HistoryVisitTransition) override;
+    virtual void did_change_visited_page_title(URL::URL const&, String const& title) override;
 
     void send_frame();
     void take_bitmap(Gfx::Bitmap const&);
