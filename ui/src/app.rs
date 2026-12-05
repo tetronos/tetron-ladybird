@@ -60,6 +60,7 @@ pub mod kind {
     pub const SCREENSHOT: u32 = 22;
     pub const SOURCE: u32 = 23;
     pub const SUGGEST: u32 = 24;
+    pub const SEARCH: u32 = 25;
 }
 
 /// TETRON_MSG_FIND's a: search for the text, the next or previous match, end.
@@ -700,6 +701,7 @@ impl App {
                 self.set_notice("taking a screenshot".into());
                 self.send(Msg { kind: kind::SCREENSHOT, ..Default::default() });
             }
+            Action::Search(query) => self.send(Msg { kind: kind::SEARCH, text: Some(query), ..Default::default() }),
             Action::ViewSource => {
                 self.set_notice("getting the page source".into());
                 self.send(Msg { kind: kind::SOURCE, ..Default::default() });
