@@ -44,6 +44,8 @@ pub enum Action {
     Find,
     /// Save a screenshot of the whole page to the downloads directory.
     Screenshot,
+    /// Show the page's source in $PAGER.
+    ViewSource,
     /// An option of a <select> list: its id.
     Choose(u32),
     /// A group heading or a separator of a <select> list: not an item.
@@ -141,6 +143,7 @@ impl Menu {
             items.push(("Reload".into(), Action::Reload));
             items.push(("Find in page".into(), Action::Find));
             items.push(("Save screenshot of page".into(), Action::Screenshot));
+            items.push(("View page source".into(), Action::ViewSource));
             items.push(("Bookmark this page".into(), Action::Bookmark));
             items.push(("History".into(), Action::OpenTab("about:history".into())));
             items.push(("Copy page address".into(), Action::Copy(page_url.to_owned())));

@@ -117,7 +117,10 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
         m_tree_in_flight = false;
         deliver_when_ready();
     };
-    on_received_js_console_result = [this](WebView::DebuggerValue result) { take_media(result); };
+    on_received_js_console_result = [this](WebView::DebuggerValue result) {
+        if (!take_source(result))
+            take_media(result);
+    };
     on_accessibility_tree_changed = [this](u64 base_sequence, u64 sequence, WebView::AccessibilityTreeDelta delta) {
         if (m_whole_tree_pending)
             return;
@@ -323,6 +326,33 @@ void TetronView::request_media()
         return;
     m_media_in_flight = true;
     js_console_input(MUST(String::from_utf8(media_script)));
+}
+
+// The page source as the server sent it: the page's address fetched again
+// (from the cache, with the page's cookies), as other browsers do for view
+// source. Where that fails (a policy blocks it, a page from a form post, a
+// file the page can not read), the document as it is now. The answer starts
+// with a marker, so it is told from the media script's.
+static constexpr StringView source_script = R"~~~((()=>{let t=null;try{const x=new XMLHttpRequest();x.open('GET',location.href,false);x.send();if(x.status<400&&x.responseText)t=x.responseText}catch(e){}
+if(t===null){const d=document.doctype;t=(d?'<!DOCTYPE '+d.name+'>\n':'')+document.documentElement.outerHTML}
+return '\u0001tetron-source\n'+t})())~~~"sv;
+
+void TetronView::request_source()
+{
+    js_console_input(MUST(String::from_utf8(source_script)));
+}
+
+bool TetronView::take_source(WebView::DebuggerValue const& result)
+{
+    if (result.type != WebView::DebuggerValueType::String)
+        return false;
+    auto text = result.text.to_utf8();
+    auto marker = "\x01tetron-source\n"sv;
+    if (!text.bytes_as_string_view().starts_with(marker))
+        return false;
+    auto source = ByteString { text.bytes_as_string_view().substring_view(marker.length()) };
+    tetron_ui_source(m_ui, m_id, source.characters());
+    return true;
 }
 
 // The page's answer to media_script.
@@ -1081,6 +1111,9 @@ void TetronView::handle_message(tetron_msg const& msg)
         break;
     case TETRON_MSG_SCREENSHOT:
         take_page_screenshot();
+        break;
+    case TETRON_MSG_SOURCE:
+        request_source();
         break;
     case TETRON_MSG_FIND:
         // Each step scrolls the current match into view.

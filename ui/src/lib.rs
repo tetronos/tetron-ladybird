@@ -11,6 +11,7 @@ pub mod images;
 pub mod input;
 pub mod menu;
 pub mod output;
+pub mod pager;
 pub mod screen;
 pub mod term;
 
