@@ -70,6 +70,9 @@ private:
     // Pictures (Kitty graphics): asked from the page with each frame's text.
     void request_media();
     void take_media(WebView::DebuggerValue const&);
+    // File upload (TETRON_DIALOG_FILE, TETRON_DIALOG_FILES).
+    void open_file_picker(Web::HTML::FileFilter const&, bool multiple);
+    Vector<Web::HTML::SelectedFile> read_selected_files(StringView paths);
     // The page source for the pager (TETRON_MSG_SOURCE).
     void request_source();
     bool take_source(WebView::DebuggerValue const&);

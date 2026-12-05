@@ -1,10 +1,22 @@
-//! Page dialogs (alert, confirm, prompt): where the box goes and how its
+//! Page dialogs (alert, confirm, prompt, file upload): where the box goes and how its
 //! message wraps. The page waits until the dialog is answered; app.rs keeps
 //! the state, draws the box from this layout and sends the answer.
 
 pub const ALERT: u32 = 0;
 pub const CONFIRM: u32 = 1;
 pub const PROMPT: u32 = 2;
+/// File upload: a path typed in the field (see files.rs), one file or several.
+pub const FILE: u32 = 3;
+pub const FILES: u32 = 4;
+
+/// Whether the dialog has a text field.
+pub fn has_field(kind: u32) -> bool {
+    matches!(kind, PROMPT | FILE | FILES)
+}
+
+pub fn is_file(kind: u32) -> bool {
+    matches!(kind, FILE | FILES)
+}
 
 /// Widest the box gets, in cells.
 const MAX_WIDTH: u32 = 72;
@@ -22,6 +34,8 @@ pub struct Layout {
     pub lines: Vec<String>,
     /// The prompt's text field row, None for alert and confirm.
     pub field_row: Option<u32>,
+    /// File upload: the row under the field for completions and errors.
+    pub hint_row: Option<u32>,
     pub buttons_row: u32,
 }
 
@@ -68,17 +82,20 @@ pub fn wrap(text: &str, width: usize, max_lines: usize) -> Vec<String> {
 /// The box for a dialog of `kind` with `message`, centred across `cols`,
 /// near the top of the page rows `top`..`top + rows`.
 pub fn layout(kind: u32, message: &str, cols: u32, top: u32, rows: u32) -> Layout {
-    let width = (message.chars().count() as u32 + 4).clamp(MIN_WIDTH, MAX_WIDTH).min(cols);
-    // Border, message, a blank row, the field, the buttons, border.
-    let fixed = 4 + u32::from(kind == PROMPT);
+    // Paths are long: a file dialog is as wide as it gets.
+    let wanted = if is_file(kind) { MAX_WIDTH } else { message.chars().count() as u32 + 4 };
+    let width = wanted.clamp(MIN_WIDTH, MAX_WIDTH).min(cols);
+    // Border, message, a blank row, the field, the hint, the buttons, border.
+    let fixed = 4 + u32::from(has_field(kind)) + u32::from(is_file(kind));
     let max_lines = rows.saturating_sub(fixed).max(1) as usize;
     let lines = wrap(message, width.saturating_sub(4) as usize, max_lines);
     let height = fixed + lines.len() as u32;
     let col = (cols - width) / 2;
     let row = top + rows.saturating_sub(height) / 4;
-    let field_row = (kind == PROMPT).then(|| row + 1 + lines.len() as u32 + 1);
+    let field_row = has_field(kind).then(|| row + 1 + lines.len() as u32 + 1);
+    let hint_row = field_row.filter(|_| is_file(kind)).map(|r| r + 1);
     let buttons_row = row + height - 2;
-    Layout { col, row, width, height, lines, field_row, buttons_row }
+    Layout { col, row, width, height, lines, field_row, hint_row, buttons_row }
 }
 
 /// The site part of a URL, for the dialog's title.
@@ -115,6 +132,15 @@ mod tests {
         assert_eq!(l.buttons_row, l.row + l.height - 2);
         assert!(l.field_row.unwrap() < l.buttons_row);
         assert_eq!(layout(CONFIRM, "Sure?", 80, 2, 20).field_row, None);
+    }
+
+    #[test]
+    fn file_dialog_has_a_hint_row_under_the_field() {
+        let l = layout(FILE, "Choose a file", 100, 2, 20);
+        assert_eq!(l.width, MAX_WIDTH);
+        assert_eq!(l.hint_row, l.field_row.map(|r| r + 1));
+        assert!(l.hint_row.unwrap() < l.buttons_row);
+        assert_eq!(layout(PROMPT, "Name?", 80, 2, 20).hint_row, None);
     }
 
     #[test]

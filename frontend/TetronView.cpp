@@ -12,6 +12,9 @@
 #include <LibGfx/SharedImageBuffer.h>
 #include <LibWebCommon/Page/InputEvent.h>
 #include <LibWebView/HistoryStore.h>
+#include <LibWebView/Utilities.h>
+#include <LibWebCommon/HTML/FileFilter.h>
+#include <LibWebCommon/HTML/SelectedFile.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/PageBackingStores.h>
 #include <LibURL/Parser.h>
@@ -177,6 +180,9 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
     on_request_prompt = [this](Utf16String const& message, Utf16String const& default_) {
         m_dialog = TETRON_DIALOG_PROMPT;
         tetron_ui_dialog(m_ui, m_id, TETRON_DIALOG_PROMPT, message.to_utf8().to_byte_string().characters(), default_.to_utf8().to_byte_string().characters());
+    };
+    on_request_file_picker = [this](Web::HTML::FileFilter const& filter, Web::HTML::AllowMultipleFiles multiple) {
+        open_file_picker(filter, multiple == Web::HTML::AllowMultipleFiles::Yes);
     };
     on_request_select_dropdown = [this](Gfx::IntPoint position, i32, Vector<Web::HTML::SelectItem> items) {
         open_select(position, items);
@@ -353,6 +359,44 @@ bool TetronView::take_source(WebView::DebuggerValue const& result)
     auto source = ByteString { text.bytes_as_string_view().substring_view(marker.length()) };
     tetron_ui_source(m_ui, m_id, source.characters());
     return true;
+}
+
+// <input type=file>: a dialog with a path field in the UI. The message
+// says what the page accepts; the UI does not filter by it, as a desktop
+// file dialog offers "All files" too.
+void TetronView::open_file_picker(Web::HTML::FileFilter const& filter, bool multiple)
+{
+    Vector<ByteString> accepts;
+    for (auto const& entry : filter.filters) {
+        entry.visit(
+            [&](Web::HTML::FileFilter::FileType type) {
+                accepts.append(type == Web::HTML::FileFilter::FileType::Audio ? "audio" : type == Web::HTML::FileFilter::FileType::Image ? "images" : "videos");
+            },
+            [&](Web::HTML::FileFilter::MimeType const& mime) { accepts.append(mime.value.to_utf8().to_byte_string()); },
+            [&](Web::HTML::FileFilter::Extension const& extension) { accepts.append(ByteString::formatted(".{}", extension.value.to_utf8())); });
+    }
+    StringBuilder message;
+    message.append(multiple ? "Upload files: type their paths, separated by spaces (* and ? match several)."sv : "Upload a file: type its path."sv);
+    if (!accepts.is_empty())
+        message.appendff("\nThe page asks for {}.", ByteString::join(", "sv, accepts));
+    message.append("\nTab completes; ~ is your home folder."sv);
+    auto kind = multiple ? TETRON_DIALOG_FILES : TETRON_DIALOG_FILE;
+    m_dialog = kind;
+    tetron_ui_dialog(m_ui, m_id, kind, message.to_byte_string().characters(), nullptr);
+}
+
+// The UI's answer: absolute paths, one per line. A file that can not be read
+// now is left out, with a notice.
+Vector<Web::HTML::SelectedFile> TetronView::read_selected_files(StringView paths)
+{
+    Vector<Web::HTML::SelectedFile> files;
+    for (auto path : paths.split_view('\n')) {
+        if (auto file = WebView::create_selected_file(path); file.is_error())
+            tetron_ui_notice(m_ui, ByteString::formatted("cannot read {}: {}", path, file.error()).characters());
+        else
+            files.append(file.release_value());
+    }
+    return files;
 }
 
 // The page's answer to media_script.
@@ -1104,6 +1148,8 @@ void TetronView::handle_message(tetron_msg const& msg)
             confirm_closed(ok);
         else if (kind == TETRON_DIALOG_PROMPT)
             prompt_closed(ok ? Optional<Utf16String> { Utf16String::from_utf8(StringView { msg.text ? msg.text : "", msg.text ? strlen(msg.text) : 0 }) } : Optional<Utf16String> {});
+        else if (kind == TETRON_DIALOG_FILE || kind == TETRON_DIALOG_FILES)
+            file_picker_closed(ok && msg.text ? read_selected_files(StringView { msg.text, strlen(msg.text) }) : Vector<Web::HTML::SelectedFile> {});
         break;
     }
     case TETRON_MSG_SELECT:

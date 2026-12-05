@@ -15,6 +15,7 @@ use crate::gfx::{Color, Point};
 use crate::input::{self, Input, Key, MouseKind, ALT, CTRL, SHIFT};
 use crate::bookmarks::Bookmarks;
 use crate::dialog;
+use crate::files;
 use crate::find;
 use crate::menu::{self, Action, Menu, SelectItem, Target};
 use crate::images::MediaRect;
@@ -207,6 +208,8 @@ struct Dialog {
     kind: u32,
     message: String,
     editor: Editor,
+    /// File upload: the names Tab found, or what is wrong with the paths.
+    hint: String,
 }
 
 const DIALOG_BG: Color = Color::new(240, 240, 240);
@@ -596,9 +599,12 @@ impl App {
     /// A page dialog for `tab` (alert, confirm, prompt). The page waits.
     pub fn dialog(&mut self, tab: u32, kind: u32, message: String, default: String) {
         self.dialogs.retain(|d| d.tab != tab);
+        // A file path starts in the home folder, ready for more typing or Tab.
+        let file = dialog::is_file(kind);
+        let default = if file && default.is_empty() { "~/".to_owned() } else { default };
         let text: Vec<char> = default.chars().collect();
-        let editor = Editor { cursor: text.len(), selected: !text.is_empty(), text };
-        self.dialogs.push(Dialog { tab, kind, message, editor });
+        let editor = Editor { cursor: text.len(), selected: !file && !text.is_empty(), text };
+        self.dialogs.push(Dialog { tab, kind, message, editor, hint: String::new() });
         if tab == self.active {
             self.close_menu();
             self.editor = None;
@@ -613,23 +619,51 @@ impl App {
         self.dialogs.iter_mut().find(|d| d.tab == tab)
     }
 
-    /// Answer the active tab's dialog: OK (with the prompt's text) or Cancel.
+    /// Answer the active tab's dialog: OK (with the prompt's text, or the
+    /// files' paths, one per line) or Cancel. Paths that name no file keep
+    /// the dialog open with the reason under the field.
     fn answer_dialog(&mut self, ok: bool) {
         let tab = self.active;
         let Some(i) = self.dialogs.iter().position(|d| d.tab == tab) else { return };
-        let dialog = self.dialogs.remove(i);
-        let text = (ok && dialog.kind == dialog::PROMPT).then(|| dialog.editor.text());
+        let d = &mut self.dialogs[i];
+        let mut text = None;
+        if ok && d.kind == dialog::PROMPT {
+            text = Some(d.editor.text());
+        } else if ok && dialog::is_file(d.kind) {
+            match files::resolve(&d.editor.text(), d.kind == dialog::FILES) {
+                Ok(paths) => text = Some(paths.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("\n")),
+                Err(error) => {
+                    d.hint = error;
+                    return;
+                }
+            }
+        }
+        self.dialogs.remove(i);
         self.send(Msg { kind: kind::DIALOG, tab, a: ok as i32, text, ..Default::default() });
     }
 
     /// Keys while the active tab has a dialog: Enter is OK, Esc Cancel, the
-    /// prompt's field takes the editing keys. False for other keys.
+    /// field takes the editing keys, Tab completes a file path. False for
+    /// other keys.
     fn dialog_key(&mut self, ch: char, key: Key, mods: u32) -> bool {
         let Some(dialog) = self.active_dialog() else { return false };
         match key {
             Key::Enter => self.answer_dialog(true),
             Key::Escape => self.answer_dialog(false),
-            _ if dialog.kind == dialog::PROMPT => return dialog.editor.edit(ch, key, mods).is_some(),
+            Key::Tab if dialog::is_file(dialog.kind) => {
+                let (text, found) = files::complete(&dialog.editor.text(), dialog.kind == dialog::FILES);
+                dialog.hint = if found.is_empty() { String::new() } else { found.join("  ") };
+                dialog.editor.text = text.chars().collect();
+                dialog.editor.cursor = dialog.editor.text.len();
+                dialog.editor.selected = false;
+            }
+            _ if dialog::has_field(dialog.kind) => {
+                let edited = dialog.editor.edit(ch, key, mods);
+                if edited == Some(true) {
+                    dialog.hint.clear();
+                }
+                return edited.is_some();
+            }
             _ => return false,
         }
         true
@@ -845,7 +879,7 @@ impl App {
         match event {
             Input::Key { ch, key, mods } => self.key(ch, key, mods),
             Input::Paste(text) if self.editor.is_none() && self.active_dialog().is_some() => {
-                if let Some(dialog) = self.active_dialog().filter(|d| d.kind == dialog::PROMPT) {
+                if let Some(dialog) = self.active_dialog().filter(|d| dialog::has_field(d.kind)) {
                     text.chars().filter(|c| !c.is_control()).for_each(|c| dialog.editor.insert(c));
                 }
             }
@@ -1175,6 +1209,9 @@ impl App {
                 cursor = Some(Point::new((l.col + 3 + (editor.cursor - start) as u32) as i32, r as i32));
             }
         }
+        if let Some(r) = l.hint_row {
+            screen.draw_text(cells, l.col + 2, r, &d.hint, NOTICE_FG, DIALOG_BG, inner.saturating_sub(2));
+        }
         // Buttons at the right: OK (the default, highlighted), and Cancel
         // for confirm and prompt.
         let mut buttons = vec![(" OK ", Button::DialogOk, true)];
@@ -1433,6 +1470,29 @@ mod tests {
         }
         app.handle(Input::Key { ch: '\0', key: Key::Enter, mods: 0 });
         assert_eq!(app.take_messages_but_suggest(), [Msg { kind: kind::NAVIGATE, text: Some("wikipedia.org".into()), ..Default::default() }]);
+    }
+
+    #[test]
+    fn a_file_dialog_keeps_wrong_paths_and_sends_good_ones() {
+        let mut app = app();
+        app.dialog(1, dialog::FILE, "Choose a file".into(), String::new());
+        assert_eq!(app.active_dialog().unwrap().editor.text(), "~/");
+        app.handle(Input::Key { ch: '\0', key: Key::Escape, mods: 0 });
+        assert_eq!(app.take_messages(), [Msg { kind: kind::DIALOG, tab: 1, a: 0, ..Default::default() }]);
+        app.dialog(1, dialog::FILE, "Choose a file".into(), String::new());
+        let manifest = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+        for c in "nope".chars() {
+            app.handle(Input::Key { ch: c, key: Key::None, mods: 0 });
+        }
+        app.handle(Input::Key { ch: '\0', key: Key::Enter, mods: 0 });
+        assert!(app.take_messages().is_empty());
+        assert!(app.active_dialog().unwrap().hint.contains("no such file"));
+        app.handle(Input::Key { ch: 'u', key: Key::None, mods: CTRL });
+        for c in manifest.chars() {
+            app.handle(Input::Key { ch: c, key: Key::None, mods: 0 });
+        }
+        app.handle(Input::Key { ch: '\0', key: Key::Enter, mods: 0 });
+        assert_eq!(app.take_messages(), [Msg { kind: kind::DIALOG, tab: 1, a: 1, text: Some(manifest.into()), ..Default::default() }]);
     }
 
     #[test]
