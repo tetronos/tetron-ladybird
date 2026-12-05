@@ -19,6 +19,7 @@ use crate::find;
 use crate::menu::{self, Action, Menu, SelectItem, Target};
 use crate::images::MediaRect;
 use crate::screen::{Frame, Screen, TextChar, CELL_H, CELL_W};
+use crate::suggest::{self, Suggestion};
 use crate::term::{Graphics, TermSize};
 
 /// A message for the engine; mirrors `tetron_msg` in tetron_ui.h.
@@ -57,6 +58,7 @@ pub mod kind {
     pub const SELECT: u32 = 21;
     pub const SCREENSHOT: u32 = 22;
     pub const SOURCE: u32 = 23;
+    pub const SUGGEST: u32 = 24;
 }
 
 /// TETRON_MSG_FIND's a: search for the text, the next or previous match, end.
@@ -235,6 +237,11 @@ pub struct App {
     /// Where the switch saves its choice (None: not saved, as in tests).
     images_choice: Option<std::path::PathBuf>,
     editor: Option<Editor>,
+    /// Suggestions under the address field while it is edited, the id of
+    /// the last query sent for them, and the field's column and width.
+    suggest: Option<suggest::List>,
+    suggest_query: u32,
+    field: (u32, u32),
     /// Find in page, while its bar is open.
     find: Option<FindBar>,
     notice: Option<(String, Instant)>,
@@ -279,6 +286,9 @@ impl App {
             images_available: false,
             images_choice: None,
             editor: None,
+            suggest: None,
+            suggest_query: 0,
+            field: (0, 0),
             find: None,
             notice: None,
             pager: None,
@@ -487,6 +497,12 @@ impl App {
 
     fn send(&mut self, msg: Msg) {
         self.outbox.push(msg)
+    }
+
+    /// The queued messages without the address field's suggestion queries.
+    #[cfg(test)]
+    fn take_messages_but_suggest(&mut self) -> Vec<Msg> {
+        self.take_messages().into_iter().filter(|m| m.kind != kind::SUGGEST).collect()
     }
 
     pub fn resize(&mut self, size: TermSize) {
@@ -906,12 +922,54 @@ impl App {
         }
     }
 
+    /// Ask the engine for suggestions for what is typed in the address
+    /// field; an empty field has none.
+    fn query_suggestions(&mut self, text: String) {
+        self.suggest_query = self.suggest_query.wrapping_add(1);
+        if text.trim().is_empty() {
+            self.suggest = None;
+        }
+        self.send(Msg { kind: kind::SUGGEST, a: self.suggest_query as i32, text: Some(text), ..Default::default() });
+    }
+
+    /// The engine's suggestions (tetron_ui_suggestions): shown under the
+    /// field if they are for the text it has now. A row chosen with the
+    /// keys stays chosen when the same row comes again.
+    pub fn suggestions(&mut self, query: u32, rows: Vec<Suggestion>) {
+        let Some(editor) = &self.editor else { return };
+        if query != self.suggest_query || editor.text.is_empty() {
+            return;
+        }
+        if rows.is_empty() {
+            self.suggest = None;
+            return;
+        }
+        let (typed, chosen) = match &self.suggest {
+            Some(list) => (list.typed.clone(), list.selected.and_then(|i| list.rows.get(i)).map(|r| r.text.clone())),
+            None => (editor.text(), None),
+        };
+        let (col, width) = self.field;
+        let mut list = suggest::List::new(rows, typed, col, PAGE_TOP, width.max(20).min(self.size.cols.saturating_sub(col)));
+        list.selected = chosen.and_then(|text| list.rows.iter().position(|r| r.text == text));
+        self.suggest = Some(list);
+    }
+
+    /// Go to a suggestion: the field takes its text and the tab loads it.
+    fn go_to_suggestion(&mut self, i: usize) {
+        let Some(row) = self.suggest.as_ref().and_then(|l| l.rows.get(i)) else { return };
+        let text = row.text.clone();
+        self.editor = None;
+        self.suggest = None;
+        self.send(Msg { kind: kind::NAVIGATE, text: Some(text), ..Default::default() });
+    }
+
     /// Focus the address field with the URL selected.
     fn edit_url(&mut self) {
         let url = &self.page().url;
         let text: Vec<char> = if url == "about:blank" || *url == self.start_url { Vec::new() } else { url.chars().collect() };
         let cursor = text.len();
         self.editor = Some(Editor { text, cursor, selected: true });
+        self.suggest = None;
         if let Some(find) = self.find.as_mut() {
             find.focused = false;
         }
@@ -920,6 +978,16 @@ impl App {
     fn mouse(&mut self, mouse: MouseKind, button: u32, col: u32, row: u32, mods: u32) {
         if self.menu_mouse(mouse, button, col, row) {
             return;
+        }
+        // Suggestions: a left click on one goes there.
+        if self.editor.is_some() {
+            let bottom = self.size.rows - 1;
+            if let Some(i) = self.suggest.as_ref().and_then(|l| l.hit(col, row, bottom)) {
+                if mouse == MouseKind::Up && button == input::LEFT {
+                    self.go_to_suggestion(i);
+                }
+                return;
+            }
         }
         // Tab strip and navigation row: buttons act on release of the left
         // button; a middle click on a tab closes it.
@@ -996,11 +1064,21 @@ impl App {
                 Key::Enter => {
                     let text: String = editor.text.iter().collect();
                     self.editor = None;
+                    self.suggest = None;
                     if !text.trim().is_empty() {
                         self.send(Msg { kind: kind::NAVIGATE, text: Some(text.trim().to_owned()), ..Default::default() });
                     }
                 }
+                // Esc closes the suggestions first, then the field.
+                Key::Escape if self.suggest.is_some() => self.suggest = None,
                 Key::Escape => self.editor = None,
+                Key::Up | Key::Down if self.suggest.is_some() => {
+                    let list = self.suggest.as_mut().unwrap();
+                    let text: Vec<char> = list.step(if key == Key::Up { -1 } else { 1 }).chars().collect();
+                    editor.cursor = text.len();
+                    editor.text = text;
+                    editor.selected = false;
+                }
                 // Ctrl+C copies the field's text (all of it: the field selects
                 // all or nothing); Ctrl+X also clears it when it is selected.
                 Key::None if mods & CTRL != 0 && (ch == 'c' || ch == 'x') => {
@@ -1014,7 +1092,12 @@ impl App {
                 }
                 Key::None if mods & CTRL != 0 && ch == 'q' => self.quit(),
                 Key::None if mods & CTRL != 0 && ch == 'f' => self.open_find(),
-                _ => drop(editor.edit(ch, key, mods)),
+                _ => {
+                    if editor.edit(ch, key, mods) == Some(true) {
+                        let text = editor.text();
+                        self.query_suggestions(text);
+                    }
+                }
             }
             return;
         }
@@ -1136,6 +1219,9 @@ impl App {
                     let l = dialog::layout(d.kind, &d.message, self.size.cols, PAGE_TOP, self.page_rows());
                     covers.push((l.col, l.row, l.width, l.height));
                 }
+                if let (Some(_), Some(l)) = (&self.editor, &self.suggest) {
+                    covers.push((l.col, l.row, l.width, l.height(self.size.rows - 1)));
+                }
                 screen.draw_pictures(frame, &self.media, PAGE_TOP, self.page_rows(), &covers);
             }
             _ => screen.clear_pictures(),
@@ -1199,6 +1285,7 @@ impl App {
         let field_end = cols.saturating_sub(1);
         let field_width = field_end.saturating_sub(x);
         screen.fill(&mut cells, x, nav, field_width, FIELD_BG);
+        self.field = (x, field_width);
         self.buttons.push((nav, x, field_end.max(x + 1), Button::EditUrl));
         let text_x = x + 1;
         let room = field_width.saturating_sub(2);
@@ -1266,6 +1353,9 @@ impl App {
             screen.draw_text(&mut cells, x, row, &self.page().title, STATUS_FG, STATUS_BG, room);
         }
 
+        if let (Some(_), Some(list)) = (&self.editor, &self.suggest) {
+            list.draw(screen, &mut cells, self.size.rows - 1);
+        }
         if let Some(c) = self.draw_dialog(screen, &mut cells) {
             cursor = cursor.or(c);
         }
@@ -1342,7 +1432,7 @@ mod tests {
             app.handle(Input::Key { ch: c, key: Key::None, mods: 0 });
         }
         app.handle(Input::Key { ch: '\0', key: Key::Enter, mods: 0 });
-        assert_eq!(app.take_messages(), [Msg { kind: kind::NAVIGATE, text: Some("wikipedia.org".into()), ..Default::default() }]);
+        assert_eq!(app.take_messages_but_suggest(), [Msg { kind: kind::NAVIGATE, text: Some("wikipedia.org".into()), ..Default::default() }]);
     }
 
     #[test]
@@ -1508,7 +1598,7 @@ mod address_tests {
 
     fn enter(app: &mut App) -> Vec<Msg> {
         app.handle(Input::Key { ch: '\0', key: Key::Enter, mods: 0 });
-        app.take_messages()
+        app.take_messages_but_suggest()
     }
 
     #[test]
@@ -1585,6 +1675,58 @@ mod address_tests {
 }
 
 #[cfg(test)]
+mod suggest_tests {
+    use super::*;
+
+    fn app() -> App {
+        let mut app = App::new(TermSize { cols: 80, rows: 24, width_px: 640, height_px: 384 }, "https://example.org/");
+        app.tab_opened(1, true);
+        app.set_page_state(1, "https://example.org/".into(), "Example".into(), false, false, false);
+        app
+    }
+
+    fn suggestion(text: &str) -> Suggestion {
+        Suggestion { text: text.into(), line: text.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn typing_asks_for_suggestions_and_keys_choose_them() {
+        let mut app = app();
+        app.handle(Input::Key { ch: 'l', key: Key::None, mods: CTRL });
+        app.handle(Input::Key { ch: 'e', key: Key::None, mods: 0 });
+        app.handle(Input::Key { ch: 'x', key: Key::None, mods: 0 });
+        let sent = app.take_messages();
+        assert_eq!(sent.last(), Some(&Msg { kind: kind::SUGGEST, a: 2, text: Some("ex".into()), ..Default::default() }));
+        // An answer for an older query is dropped.
+        app.suggestions(1, vec![suggestion("old")]);
+        assert!(app.suggest.is_none());
+        app.suggestions(2, vec![suggestion("https://example.org/"), suggestion("ex")]);
+        assert_eq!(app.suggest.as_ref().map(|l| l.rows.len()), Some(2));
+        app.handle(Input::Key { ch: '\0', key: Key::Down, mods: 0 });
+        assert_eq!(app.editor.as_ref().unwrap().text(), "https://example.org/");
+        app.handle(Input::Key { ch: '\0', key: Key::Up, mods: 0 });
+        assert_eq!(app.editor.as_ref().unwrap().text(), "ex");
+        app.handle(Input::Key { ch: '\0', key: Key::Down, mods: 0 });
+        app.handle(Input::Key { ch: '\0', key: Key::Enter, mods: 0 });
+        assert_eq!(app.take_messages(), [Msg { kind: kind::NAVIGATE, text: Some("https://example.org/".into()), ..Default::default() }]);
+        assert!(app.suggest.is_none() && app.editor.is_none());
+    }
+
+    #[test]
+    fn escape_closes_suggestions_then_the_field() {
+        let mut app = app();
+        app.handle(Input::Key { ch: 'l', key: Key::None, mods: CTRL });
+        app.handle(Input::Key { ch: 'e', key: Key::None, mods: 0 });
+        app.suggestions(1, vec![suggestion("https://example.org/")]);
+        app.handle(Input::Key { ch: '\0', key: Key::Escape, mods: 0 });
+        assert!(app.suggest.is_none() && app.editor.is_some());
+        app.handle(Input::Key { ch: '\0', key: Key::Escape, mods: 0 });
+        assert!(app.editor.is_none());
+    }
+
+}
+
+#[cfg(test)]
 mod tab_tests {
     use super::*;
 
@@ -1626,7 +1768,7 @@ mod tab_tests {
             app.handle(Input::Key { ch: c, key: Key::None, mods: 0 });
         }
         app.handle(Input::Key { ch: '\0', key: Key::Enter, mods: 0 });
-        assert_eq!(app.take_messages(), [Msg { kind: kind::NAVIGATE, text: Some("hn".into()), ..Default::default() }]);
+        assert_eq!(app.take_messages_but_suggest(), [Msg { kind: kind::NAVIGATE, text: Some("hn".into()), ..Default::default() }]);
     }
 
     #[test]
@@ -1690,4 +1832,5 @@ mod images_switch_tests {
         let mut app = app(Graphics::Cells, false);
         assert_eq!(switch_entry(&mut app), None);
     }
+
 }

@@ -8,6 +8,8 @@
  */
 #pragma once
 
+#include <AK/ByteString.h>
+#include <AK/Optional.h>
 #include <LibWebView/Forward.h>
 
 namespace Tetron::History {
@@ -18,5 +20,9 @@ void start();
 
 // The store, or null before start().
 WebView::HistoryStore* store();
+
+// Where the History database is, when history is kept there (the address
+// field's suggestions read it on a thread of their own).
+Optional<ByteString> database_directory();
 
 }

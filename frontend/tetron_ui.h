@@ -55,6 +55,7 @@ enum tetron_msg_kind {
     TETRON_MSG_SELECT = 21,    /* the <select> list closed: a = the chosen item's id, or -1 for none; tab */
     TETRON_MSG_SCREENSHOT = 22, /* save a picture of the whole page to the downloads directory; tab */
     TETRON_MSG_SOURCE = 23,    /* the page source, for the pager: answered with tetron_ui_source; tab */
+    TETRON_MSG_SUGGEST = 24,   /* address field typed: a = query id, text = the text (empty: none); answered with tetron_ui_suggestions */
 };
 
 /* Find in page. The engine answers each step with tetron_ui_find_result. */
@@ -284,6 +285,21 @@ void tetron_ui_select(tetron_ui*, uint32_t tab, int32_t x, int32_t y, tetron_sel
 
 /* A short message for the status line (errors, downloads, screenshots). */
 void tetron_ui_notice(tetron_ui*, char const* text);
+
+/* One suggestion under the address field. */
+enum tetron_suggestion_flag {
+    TETRON_SUGGESTION_SEARCH = 1, /* a search for text, not a page */
+};
+typedef struct {
+    char const* text;   /* what the field takes and navigates to */
+    char const* line;   /* shown: a page title, an address, or the search */
+    char const* detail; /* shown muted after it: the address, or the search engine */
+    uint32_t flags;     /* tetron_suggestion_flag */
+} tetron_suggestion;
+
+/* The ranked suggestions for TETRON_MSG_SUGGEST query `query` (its a); may
+ * come more than once per query, each list replacing the last. */
+void tetron_ui_suggestions(tetron_ui*, uint32_t query, tetron_suggestion const* items, uint32_t count);
 
 /* The page source (TETRON_MSG_SOURCE), or NULL when there is none. */
 void tetron_ui_source(tetron_ui*, uint32_t tab, char const* text);

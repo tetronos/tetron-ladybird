@@ -84,6 +84,8 @@ enum Event {
     Select(u32, i32, i32, Vec<crate::menu::SelectItem>),
     /// The page source for the pager: tab, text.
     Source(u32, String),
+    /// Address field suggestions: query id, rows.
+    Suggestions(u32, Vec<crate::suggest::Suggestion>),
     Stop,
 }
 
@@ -349,6 +351,7 @@ pub extern "C" fn tetron_ui_start(terminal_fd: c_int, wake_fd: c_int, argc: c_in
                     Event::Dialog(tab, kind, message, default) => app.dialog(tab, kind, message, default),
                     Event::Select(tab, x, y, items) => app.select(tab, x, y, items),
                     Event::Source(tab, text) => app.source(tab, text),
+                    Event::Suggestions(query, rows) => app.suggestions(query, rows),
                     Event::Stop => stop = true,
                 }
             }
@@ -533,6 +536,34 @@ pub extern "C" fn tetron_ui_hovered_link(ptr: *mut TetronUi, _tab: u32, url: *co
 pub extern "C" fn tetron_ui_notice(ptr: *mut TetronUi, text: *const c_char) {
     let Some(ui) = ui(ptr) else { return };
     send(ui, Event::Notice(str_arg(text).unwrap_or_default()));
+}
+
+#[repr(C)]
+pub struct CSuggestion {
+    text: *const c_char,
+    line: *const c_char,
+    detail: *const c_char,
+    flags: u32,
+}
+
+const SUGGESTION_SEARCH: u32 = 1;
+
+#[no_mangle]
+pub extern "C" fn tetron_ui_suggestions(ptr: *mut TetronUi, query: u32, items: *const CSuggestion, count: u32) {
+    let Some(ui) = ui(ptr) else { return };
+    let items = if items.is_null() || count == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(items, count as usize) } };
+    let rows = items
+        .iter()
+        .filter_map(|item| {
+            Some(crate::suggest::Suggestion {
+                text: str_arg(item.text).filter(|t| !t.is_empty())?,
+                line: str_arg(item.line).unwrap_or_default(),
+                detail: str_arg(item.detail).unwrap_or_default(),
+                search: item.flags & SUGGESTION_SEARCH != 0,
+            })
+        })
+        .collect();
+    send(ui, Event::Suggestions(query, rows));
 }
 
 #[no_mangle]

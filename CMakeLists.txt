@@ -56,6 +56,7 @@ add_executable(tetron-ladybird
     frontend/main.cpp
     frontend/Browser.cpp
     frontend/History.cpp
+    frontend/Suggest.cpp
     frontend/TetronView.cpp
 )
 # Headers straight from Ladybird's source and build trees, as its own targets
@@ -72,7 +73,7 @@ target_link_libraries(tetron-ladybird PRIVATE
     Lagom::AK Lagom::Core Lagom::Gfx Lagom::Main Lagom::URL Lagom::IPC Lagom::GC
     Lagom::JS Lagom::Unicode Lagom::Threading Lagom::FileSystem Lagom::Requests
     Lagom::Compositing Lagom::ImageDecoderClient
-    Lagom::Web Lagom::WebCommon Lagom::WebView Lagom::Database
+    Lagom::Web Lagom::WebCommon Lagom::WebView Lagom::Database Lagom::HTTP
     tetron_ui pthread dl m
 )
 

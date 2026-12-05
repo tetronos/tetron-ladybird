@@ -27,7 +27,10 @@ static OwnPtr<WebView::HistoryStore> s_history;
 static HashTable<u64> s_pages;
 static HashTable<u64> s_private_pages;
 
+static Optional<ByteString> s_directory;
+
 WebView::HistoryStore* store() { return s_history.ptr(); }
+Optional<ByteString> database_directory() { return s_directory; }
 
 // Favicons and history share the History database, as in Ladybird's Qt UI,
 // so its file stays the same for both browsers. A database made by a newer
@@ -44,6 +47,7 @@ static ErrorOr<bool> open_database(ByteString const& directory)
         return false;
     s_favicons = TRY(WebView::FaviconStore::create(database));
     s_history = TRY(WebView::HistoryStore::create(database));
+    s_directory = directory;
     return true;
 }
 
