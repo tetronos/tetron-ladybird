@@ -131,6 +131,13 @@ struct Page {
     hovered_link: Option<String>,
 }
 
+/// The x of a drag point at a cell's edge: `middle` is the cell's middle,
+/// `width` its width; the right edge going forward, the left edge going back.
+fn drag_edge_x(middle: i32, width: u32, forward: bool) -> i32 {
+    let half = (width / 2) as i32;
+    if forward { middle - half + width as i32 - 1 } else { middle - half }
+}
+
 /// URL being typed in the address field: the text, the cursor (char index),
 /// and whether all of it is selected (as when the field is first clicked:
 /// typing then replaces the URL, as in a desktop browser).
@@ -246,6 +253,8 @@ pub struct App {
     suggest: Option<suggest::List>,
     suggest_query: u32,
     field: (u32, u32),
+    /// Where a left button drag on the page started (column, row).
+    drag_from: Option<(u32, u32)>,
     /// Find in page, while its bar is open.
     find: Option<FindBar>,
     notice: Option<(String, Instant)>,
@@ -293,6 +302,7 @@ impl App {
             suggest: None,
             suggest_query: 0,
             field: (0, 0),
+            drag_from: None,
             find: None,
             notice: None,
             pager: None,
@@ -1082,7 +1092,22 @@ impl App {
             }
             return;
         }
-        let (x, y) = self.page_px(col, row);
+        let (mut x, y) = self.page_px(col, row);
+        // A drag selects text up to the point sent. A character is one cell,
+        // and its middle is as near the boundary after it as the one before,
+        // so Ladybird would stop before the last character: a drag sends the
+        // cell's far edge in its direction instead (right edge going forward,
+        // left edge going back). A click keeps the middle.
+        if mouse == MouseKind::Down && button == input::LEFT {
+            self.drag_from = Some((col, row));
+        } else if let Some(from) = self.drag_from.filter(|_| button == input::LEFT && mouse != MouseKind::Down) {
+            if (row, col) != (from.1, from.0) {
+                x = drag_edge_x(x, self.cell_px().0, (row, col) > (from.1, from.0));
+            }
+        }
+        if mouse == MouseKind::Up && button == input::LEFT {
+            self.drag_from = None;
+        }
         let kind = match mouse {
             MouseKind::Down => kind::MOUSE_DOWN,
             MouseKind::Up => kind::MOUSE_UP,
@@ -1472,6 +1497,26 @@ mod tests {
         }
         app.handle(Input::Key { ch: '\0', key: Key::Enter, mods: 0 });
         assert_eq!(app.take_messages_but_suggest(), [Msg { kind: kind::NAVIGATE, text: Some("wikipedia.org".into()), ..Default::default() }]);
+    }
+
+    #[test]
+    fn a_drag_ends_at_the_far_edge_of_the_cell() {
+        let mut app = app();
+        let (w, _) = app.cell_px();
+        let press = |app: &mut App, kind, col| app.handle(Input::Mouse { kind, button: input::LEFT, col, row: 5, mods: 0 });
+        press(&mut app, MouseKind::Down, 10);
+        press(&mut app, MouseKind::Move, 14);
+        press(&mut app, MouseKind::Up, 14);
+        let xs: Vec<i32> = app.take_messages().iter().map(|m| m.x).collect();
+        let w = w as i32;
+        assert_eq!(xs, [10 * w + w / 2, 14 * w + w - 1, 14 * w + w - 1], "press in the middle, then the right edge");
+        press(&mut app, MouseKind::Down, 10);
+        press(&mut app, MouseKind::Up, 6);
+        let xs: Vec<i32> = app.take_messages().iter().map(|m| m.x).collect();
+        assert_eq!(xs, [10 * w + w / 2, 6 * w], "backward: the left edge");
+        press(&mut app, MouseKind::Down, 10);
+        press(&mut app, MouseKind::Up, 10);
+        assert!(app.take_messages().iter().all(|m| m.x == 10 * w + w / 2), "a click stays in the middle");
     }
 
     #[test]
