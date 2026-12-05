@@ -46,6 +46,8 @@ pub enum Action {
     Screenshot,
     /// Show the page's source in $PAGER.
     ViewSource,
+    /// Search for the text (cleaned by `search_query`) in a new tab.
+    Search(String),
     /// An option of a <select> list: its id.
     Choose(u32),
     /// A group heading or a separator of a <select> list: not an item.
@@ -132,6 +134,8 @@ impl Menu {
         }
         if let Some(text) = target.selection.as_ref().filter(|t| !t.trim().is_empty()) {
             items.push(("Copy".into(), Action::Copy(text.clone())));
+            let query = search_query(text);
+            items.push((format!("Search \"{}\"", search_label(&query)), Action::Search(query)));
         }
         if target.link.is_none() && target.image.is_none() {
             if can_back {
@@ -307,6 +311,26 @@ impl Menu {
 /// it runs on, over SSH and in tetron-wm too).
 /// `[title](url)`, with the characters that would end the title or the URL
 /// early escaped; the URL stands in for an empty title.
+/// Longest search query sent: a large selection should not make a huge URL.
+const MAX_QUERY: usize = 300;
+/// Characters of the query shown in the menu item.
+const LABEL_CHARS: usize = 20;
+
+/// Selected text as a search query: whitespace runs (newlines too) as one
+/// space, trimmed, at most MAX_QUERY characters.
+pub fn search_query(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_QUERY).collect()
+}
+
+/// The start of a query for the menu, with … when cut.
+pub fn search_label(query: &str) -> String {
+    let mut label: String = query.chars().take(LABEL_CHARS).collect();
+    if query.chars().count() > LABEL_CHARS {
+        label = label.trim_end().to_owned() + "…";
+    }
+    label
+}
+
 pub fn markdown_link(title: &str, url: &str) -> String {
     let title = title.trim();
     let title = if title.is_empty() { url } else { title };
@@ -494,6 +518,23 @@ mod tests {
         let items = Menu::build_address("https://x.org/", "X");
         assert_eq!(items[0].1, Action::Copy("https://x.org/".into()));
         assert_eq!(items[1].1, Action::Copy("[X](https://x.org/)".into()));
+    }
+
+    #[test]
+    fn search_query_and_label() {
+        assert_eq!(search_query("  one\n two\t\tthree "), "one two three");
+        assert_eq!(search_query(&"a".repeat(1000)).len(), MAX_QUERY);
+        assert_eq!(search_label("short"), "short");
+        assert_eq!(search_label("the quick brown fox jumps over"), "the quick brown fox…");
+    }
+
+    #[test]
+    fn selection_offers_copy_and_search() {
+        let with = Target { selection: Some(" example.com\n".into()), ..Default::default() };
+        let items = Menu::build(&with, "https://example.org/", false, false);
+        assert!(items.iter().any(|(label, a)| label == "Search \"example.com\"" && *a == Action::Search("example.com".into())));
+        let blank = Target { selection: Some("  \n ".into()), ..Default::default() };
+        assert!(!Menu::build(&blank, "https://example.org/", false, false).iter().any(|(_, a)| matches!(a, Action::Search(_))));
     }
 
     #[test]

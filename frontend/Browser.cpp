@@ -3,6 +3,8 @@
  */
 
 #include <LibCore/EventLoop.h>
+#include <LibURL/Parser.h>
+#include <LibWebView/SearchEngine.h>
 #include <LibWebView/URL.h>
 #include <LibWebView/Application.h>
 
@@ -95,6 +97,25 @@ void Browser::handle_message(tetron_msg const& msg)
     case TETRON_MSG_ACTIVATE_TAB:
         activate_tab(msg.tab);
         return;
+    case TETRON_MSG_SEARCH: {
+        // Always a search, even for text that looks like an address
+        // ("example.com"): the chosen engine, else DuckDuckGo.
+        if (!msg.text || !*msg.text)
+            return;
+        auto engine = WebView::Application::settings().search_engine_settings().engine;
+        if (!engine.has_value()) {
+            for (auto const& builtin : WebView::builtin_search_engines()) {
+                if (builtin.name == "DuckDuckGo"sv)
+                    engine = builtin;
+            }
+        }
+        if (!engine.has_value())
+            return;
+        auto url = URL::Parser::basic_parse(engine->format_search_query_for_navigation(StringView { msg.text, strlen(msg.text) }));
+        if (url.has_value())
+            create_tab(url.release_value(), true);
+        return;
+    }
     case TETRON_MSG_SUGGEST:
         Suggest::query(msg);
         return;

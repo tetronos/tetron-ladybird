@@ -55,6 +55,7 @@ enum tetron_msg_kind {
     TETRON_MSG_SELECT = 21,    /* the <select> list closed: a = the chosen item's id, or -1 for none; tab */
     TETRON_MSG_SCREENSHOT = 22, /* save a picture of the whole page to the downloads directory; tab */
     TETRON_MSG_SOURCE = 23,    /* the page source, for the pager: answered with tetron_ui_source; tab */
+    TETRON_MSG_SEARCH = 25,    /* text = words to search for in a new foreground tab, never taken as an address */
     TETRON_MSG_SUGGEST = 24,   /* address field typed: a = query id, text = the text (empty: none); answered with tetron_ui_suggestions */
 };
 
