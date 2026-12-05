@@ -42,7 +42,36 @@ pub enum Action {
     Bookmark,
     /// Open the find bar.
     Find,
+    /// Save a screenshot of the whole page to the downloads directory.
+    Screenshot,
+    /// An option of a <select> list: its id.
+    Choose(u32),
+    /// A group heading or a separator of a <select> list: not an item.
+    Heading,
+    /// A disabled option: shown, not chosen.
+    Disabled,
 }
+
+impl Action {
+    /// Whether the item can be highlighted and chosen.
+    pub fn active(&self) -> bool {
+        !matches!(self, Action::Heading | Action::Disabled)
+    }
+}
+
+/// One option of a <select> list (tetron_select_item).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SelectItem {
+    pub label: String,
+    pub id: u32,
+    pub flags: u32,
+}
+
+pub const SELECT_SELECTED: u32 = 1;
+pub const SELECT_DISABLED: u32 = 2;
+pub const SELECT_GROUP: u32 = 4;
+pub const SELECT_SEPARATOR: u32 = 8;
+pub const SELECT_IN_GROUP: u32 = 16;
 
 pub struct Menu {
     pub items: Vec<(String, Action)>,
@@ -50,6 +79,12 @@ pub struct Menu {
     pub col: u32,
     pub row: u32,
     pub selected: usize,
+    /// A list longer than the screen: the first item shown, and how many.
+    pub scroll: usize,
+    pub shown: usize,
+    /// A <select> list ignores the release of the click that opened it
+    /// until the mouse moves or presses again.
+    pub armed: bool,
 }
 
 const MENU_BG: Color = Color::new(250, 250, 250);
@@ -57,6 +92,7 @@ const MENU_FG: Color = Color::new(25, 25, 25);
 const MENU_BORDER: Color = Color::new(150, 150, 150);
 const MENU_SELECTED_BG: Color = Color::new(51, 103, 214);
 const MENU_SELECTED_FG: Color = Color::new(255, 255, 255);
+const MENU_DISABLED_FG: Color = Color::new(150, 150, 150);
 
 impl Menu {
     /// The entries for `target`; `page_url` for page entries, `can_back` and
@@ -104,6 +140,7 @@ impl Menu {
             }
             items.push(("Reload".into(), Action::Reload));
             items.push(("Find in page".into(), Action::Find));
+            items.push(("Save screenshot of page".into(), Action::Screenshot));
             items.push(("Bookmark this page".into(), Action::Bookmark));
             items.push(("Copy page address".into(), Action::Copy(page_url.to_owned())));
             items.push(("Open page in default app".into(), Action::OpenInApp(page_url.to_owned())));
@@ -126,31 +163,102 @@ impl Menu {
         items
     }
 
-    /// A menu at the mouse cell, moved to stay inside `cols` x `rows`
-    /// (rows below `top` only, so it never covers the tab strip).
-    pub fn new(items: Vec<(String, Action)>, col: u32, row: u32, cols: u32, rows: u32, top: u32) -> Menu {
-        let (w, h) = Self::size_of(&items);
-        let col = col.min(cols.saturating_sub(w));
-        let row = row.min(rows.saturating_sub(h + 1)).max(top);
-        Menu { items, col, row, selected: 0 }
+    /// The items of a <select> list: options in groups indented under their
+    /// heading, the chosen option marked and highlighted.
+    pub fn build_select(list: &[SelectItem]) -> (Vec<(String, Action)>, usize) {
+        let mut items = Vec::new();
+        let mut selected = None;
+        for item in list {
+            let indent = if item.flags & SELECT_IN_GROUP != 0 { "  " } else { "" };
+            let label = item.label.trim();
+            let entry = if item.flags & SELECT_SEPARATOR != 0 {
+                (String::new(), Action::Heading)
+            } else if item.flags & SELECT_GROUP != 0 {
+                (label.to_owned(), Action::Heading)
+            } else if item.flags & SELECT_DISABLED != 0 {
+                (format!("  {indent}{label}"), Action::Disabled)
+            } else {
+                let mark = if item.flags & SELECT_SELECTED != 0 { "✓ " } else { "  " };
+                (format!("{mark}{indent}{label}"), Action::Choose(item.id))
+            };
+            if item.flags & SELECT_SELECTED != 0 && entry.1.active() {
+                selected.get_or_insert(items.len());
+            }
+            items.push(entry);
+        }
+        let selected = selected.or_else(|| items.iter().position(|(_, a)| a.active())).unwrap_or(0);
+        (items, selected)
     }
 
-    fn size_of(items: &[(String, Action)]) -> (u32, u32) {
-        let width = items.iter().map(|(label, _)| label.chars().count() as u32).max().unwrap_or(0) + 4;
-        (width, items.len() as u32 + 2)
+    /// A menu at the mouse cell, moved to stay inside `cols` x `rows`
+    /// (rows below `top` only, so it never covers the tab strip); a list too
+    /// long for those rows scrolls.
+    pub fn new(items: Vec<(String, Action)>, col: u32, row: u32, cols: u32, rows: u32, top: u32) -> Menu {
+        let shown = items.len().min(rows.saturating_sub(top + 3).max(1) as usize);
+        let mut menu = Menu { items, col: 0, row: 0, selected: 0, scroll: 0, shown, armed: true };
+        let (w, h) = menu.size();
+        menu.col = col.min(cols.saturating_sub(w));
+        menu.row = row.min(rows.saturating_sub(h + 1)).max(top);
+        menu
     }
 
     pub fn size(&self) -> (u32, u32) {
-        Self::size_of(&self.items)
+        let width = self.items.iter().map(|(label, _)| label.chars().count() as u32).max().unwrap_or(0) + 4;
+        (width.max(8), self.shown as u32 + 2)
     }
 
-    /// The item at a cell, if the cell is on one.
+    /// Highlight `index` (clamped), scrolled into view.
+    pub fn select(&mut self, index: usize) {
+        self.selected = index.min(self.items.len().saturating_sub(1));
+        if self.selected < self.scroll {
+            self.scroll = self.selected;
+        } else if self.selected >= self.scroll + self.shown {
+            self.scroll = self.selected + 1 - self.shown;
+        }
+    }
+
+    /// Move the highlight `steps` active items (negative: up), wrapping
+    /// around at the ends when `wrap`.
+    pub fn step(&mut self, steps: i32, wrap: bool) {
+        let n = self.items.len() as i32;
+        if n == 0 || !self.items.iter().any(|(_, a)| a.active()) {
+            return;
+        }
+        let dir = steps.signum();
+        let mut at = self.selected as i32;
+        for _ in 0..steps.abs() {
+            let mut next = at;
+            loop {
+                next += dir;
+                if next < 0 || next >= n {
+                    if !wrap {
+                        break;
+                    }
+                    next = next.rem_euclid(n);
+                }
+                if self.items[next as usize].1.active() {
+                    at = next;
+                    break;
+                }
+            }
+        }
+        self.select(at as usize);
+    }
+
+    /// Scroll the shown items by `rows`, without moving the highlight.
+    pub fn scroll_by(&mut self, rows: i32) {
+        let last = self.items.len().saturating_sub(self.shown) as i32;
+        self.scroll = (self.scroll as i32 + rows).clamp(0, last) as usize;
+    }
+
+    /// The item at a cell, if the cell is on an active one.
     pub fn item_at(&self, col: u32, row: u32) -> Option<usize> {
         let (w, h) = self.size();
         if col < self.col || col >= self.col + w || row <= self.row || row >= self.row + h - 1 {
             return None;
         }
-        Some((row - self.row - 1) as usize)
+        let i = self.scroll + (row - self.row - 1) as usize;
+        self.items.get(i).filter(|(_, a)| a.active()).map(|_| i)
     }
 
     pub fn contains(&self, col: u32, row: u32) -> bool {
@@ -161,16 +269,33 @@ impl Menu {
     pub fn draw(&self, screen: &Screen, cells: &mut [Cell]) {
         let (w, h) = self.size();
         let line: String = "─".repeat(w as usize - 2);
-        screen.draw_text(cells, self.col, self.row, &format!("┌{line}┐"), MENU_BORDER, MENU_BG, w);
-        for (i, (label, _)) in self.items.iter().enumerate() {
-            let row = self.row + 1 + i as u32;
-            let (fg, bg) = if i == self.selected { (MENU_SELECTED_FG, MENU_SELECTED_BG) } else { (MENU_FG, MENU_BG) };
+        // More items above or below: an arrow in the border.
+        let edge = |more: bool, left: char, right: char, arrow: char| {
+            let mut s: Vec<char> = format!("{left}{line}{right}").chars().collect();
+            if more {
+                s[w as usize / 2] = arrow;
+            }
+            s.into_iter().collect::<String>()
+        };
+        screen.draw_text(cells, self.col, self.row, &edge(self.scroll > 0, '┌', '┐', '▲'), MENU_BORDER, MENU_BG, w);
+        for (i, (label, action)) in self.items.iter().enumerate().skip(self.scroll).take(self.shown) {
+            let row = self.row + 1 + (i - self.scroll) as u32;
+            let (fg, bg) = match action {
+                _ if i == self.selected && action.active() => (MENU_SELECTED_FG, MENU_SELECTED_BG),
+                Action::Disabled => (MENU_DISABLED_FG, MENU_BG),
+                _ => (MENU_FG, MENU_BG),
+            };
             screen.draw_text(cells, self.col, row, "│", MENU_BORDER, MENU_BG, 1);
             screen.fill(cells, self.col + 1, row, w - 2, bg);
-            screen.draw_text(cells, self.col + 2, row, label, fg, bg, w - 3);
+            if *action == Action::Heading && label.is_empty() {
+                screen.draw_text(cells, self.col + 1, row, &line, MENU_BORDER, MENU_BG, w - 2);
+            } else {
+                screen.draw_text(cells, self.col + 2, row, label, fg, bg, w - 3);
+            }
             screen.draw_text(cells, self.col + w - 1, row, "│", MENU_BORDER, MENU_BG, 1);
         }
-        screen.draw_text(cells, self.col, self.row + h - 1, &format!("└{line}┘"), MENU_BORDER, MENU_BG, w);
+        let more_below = self.scroll + self.shown < self.items.len();
+        screen.draw_text(cells, self.col, self.row + h - 1, &edge(more_below, '└', '┘', '▼'), MENU_BORDER, MENU_BG, w);
     }
 }
 
@@ -311,6 +436,50 @@ mod tests {
         assert!(menu.col + w <= 80 && menu.row + h <= 23);
         assert_eq!(menu.item_at(menu.col + 1, menu.row + 1), Some(0));
         assert_eq!(menu.item_at(menu.col + 1, menu.row), None, "border");
+    }
+
+    fn select_list() -> Vec<SelectItem> {
+        let item = |label: &str, id, flags| SelectItem { label: label.into(), id, flags };
+        vec![
+            item("One", 1, 0),
+            item("Fruit", 0, SELECT_GROUP),
+            item("Apple", 2, SELECT_IN_GROUP | SELECT_SELECTED),
+            item("Pear", 3, SELECT_IN_GROUP | SELECT_DISABLED),
+            item("", 0, SELECT_SEPARATOR),
+            item("Two", 4, 0),
+        ]
+    }
+
+    #[test]
+    fn select_lists_mark_the_choice_and_skip_headings() {
+        let (items, selected) = Menu::build_select(&select_list());
+        assert_eq!(selected, 2);
+        assert_eq!(items[2], ("✓   Apple".into(), Action::Choose(2)));
+        assert_eq!(items[1].1, Action::Heading);
+        assert_eq!(items[3].1, Action::Disabled);
+        let mut menu = Menu::new(items, 0, 0, 80, 24, 2);
+        menu.select(selected);
+        menu.step(1, true);
+        assert_eq!(menu.selected, 5, "past the disabled option and the separator");
+        menu.step(1, true);
+        assert_eq!(menu.selected, 0, "wraps");
+        menu.step(-1, false);
+        assert_eq!(menu.selected, 0, "stops at the top");
+        assert_eq!(menu.item_at(menu.col + 1, menu.row + 2), None, "a heading is not an item");
+    }
+
+    #[test]
+    fn long_lists_scroll() {
+        let list: Vec<SelectItem> = (0..100).map(|i| SelectItem { label: format!("{i}"), id: i, flags: 0 }).collect();
+        let (items, _) = Menu::build_select(&list);
+        let mut menu = Menu::new(items, 0, 5, 80, 24, 2);
+        assert_eq!(menu.shown, 19);
+        assert!(menu.row + menu.size().1 <= 23);
+        menu.select(50);
+        assert_eq!(menu.scroll, 50 + 1 - 19);
+        assert_eq!(menu.item_at(menu.col + 1, menu.row + 1), Some(menu.scroll));
+        menu.scroll_by(1000);
+        assert_eq!(menu.scroll, 100 - 19);
     }
 
     #[test]

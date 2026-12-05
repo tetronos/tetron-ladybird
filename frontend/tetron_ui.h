@@ -51,6 +51,9 @@ enum tetron_msg_kind {
     TETRON_MSG_DOWNLOAD = 17,  /* text = URL to save to the downloads directory, tab */
     TETRON_MSG_MEDIA = 18,     /* a = tetron_media_action, for the media of the last context menu, tab */
     TETRON_MSG_FIND = 19,      /* a = tetron_find_step; text = the query for TETRON_FIND_SEARCH; tab */
+    TETRON_MSG_DIALOG = 20,    /* the page's dialog closed: a = 1 OK, 0 Cancel; text = the prompt answer (OK only); tab */
+    TETRON_MSG_SELECT = 21,    /* the <select> list closed: a = the chosen item's id, or -1 for none; tab */
+    TETRON_MSG_SCREENSHOT = 22, /* save a picture of the whole page to the downloads directory; tab */
 };
 
 /* Find in page. The engine answers each step with tetron_ui_find_result. */
@@ -247,7 +250,38 @@ void tetron_ui_tab_activated(tetron_ui*, uint32_t tab);
  * matches itself, as page text is drawn as cells. */
 void tetron_ui_find_result(tetron_ui*, uint32_t tab, uint32_t current, int32_t total);
 
-/* A short message for the status line (errors, downloads, dialogs for now). */
+/* A dialog of the page: alert(), confirm() or prompt(). The page waits until
+ * the UI answers with TETRON_MSG_DIALOG for the same tab. Strings are copied;
+ * default_text is the prompt's starting answer, NULL for the others. */
+enum tetron_dialog_kind {
+    TETRON_DIALOG_ALERT = 0,
+    TETRON_DIALOG_CONFIRM = 1,
+    TETRON_DIALOG_PROMPT = 2,
+};
+
+void tetron_ui_dialog(tetron_ui*, uint32_t tab, uint32_t kind, char const* message, char const* default_text);
+
+/* A <select> was opened: its list, in order. A group is a heading item
+ * (TETRON_SELECT_GROUP) followed by its options (TETRON_SELECT_IN_GROUP).
+ * The UI answers with TETRON_MSG_SELECT. Strings are copied. */
+enum tetron_select_flag {
+    TETRON_SELECT_SELECTED = 1,
+    TETRON_SELECT_DISABLED = 2,
+    TETRON_SELECT_GROUP = 4,
+    TETRON_SELECT_SEPARATOR = 8,
+    TETRON_SELECT_IN_GROUP = 16,
+};
+
+typedef struct {
+    char const* label;
+    uint32_t id;    /* the answer for an option */
+    uint32_t flags; /* tetron_select_flag bits */
+} tetron_select_item;
+
+/* x, y: page device pixels below the <select> box, where the list opens. */
+void tetron_ui_select(tetron_ui*, uint32_t tab, int32_t x, int32_t y, tetron_select_item const* items, uint32_t count);
+
+/* A short message for the status line (errors, downloads, screenshots). */
 void tetron_ui_notice(tetron_ui*, char const* text);
 
 /* Text the page copied (Ctrl+C on a selection, or a script): the UI puts it on

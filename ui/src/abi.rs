@@ -77,6 +77,10 @@ enum Event {
     Copy(String),
     /// Find in page: tab, current match (from 0), count (None: not known).
     Find(u32, u32, Option<u32>),
+    /// A page dialog: tab, tetron_dialog_kind, message, the prompt's default.
+    Dialog(u32, u32, String, String),
+    /// A <select> list: tab, page device pixel below the box, its items.
+    Select(u32, i32, i32, Vec<crate::menu::SelectItem>),
     Stop,
 }
 
@@ -327,6 +331,8 @@ pub extern "C" fn tetron_ui_start(terminal_fd: c_int, wake_fd: c_int, argc: c_in
                     Event::Notice(text) => app.set_notice(text),
                     Event::Copy(text) => app.copy(text),
                     Event::Find(tab, current, total) => app.set_find_result(tab, current, total),
+                    Event::Dialog(tab, kind, message, default) => app.dialog(tab, kind, message, default),
+                    Event::Select(tab, x, y, items) => app.select(tab, x, y, items),
                     Event::Stop => stop = true,
                 }
             }
@@ -583,4 +589,25 @@ pub extern "C" fn tetron_ui_context_menu(ptr: *mut TetronUi, tab: u32, menu: *co
         media_flags: menu.media_flags,
     };
     send(ui, Event::ContextMenu(tab, menu.x, menu.y, target));
+}
+
+#[no_mangle]
+pub extern "C" fn tetron_ui_dialog(ptr: *mut TetronUi, tab: u32, kind: u32, message: *const c_char, default_text: *const c_char) {
+    let Some(ui) = ui(ptr) else { return };
+    send(ui, Event::Dialog(tab, kind, str_arg(message).unwrap_or_default(), str_arg(default_text).unwrap_or_default()));
+}
+
+#[repr(C)]
+pub struct CSelectItem {
+    label: *const c_char,
+    id: u32,
+    flags: u32,
+}
+
+#[no_mangle]
+pub extern "C" fn tetron_ui_select(ptr: *mut TetronUi, tab: u32, x: i32, y: i32, items: *const CSelectItem, count: u32) {
+    let Some(ui) = ui(ptr) else { return };
+    let items = if items.is_null() || count == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(items, count as usize) } };
+    let items = items.iter().map(|i| crate::menu::SelectItem { label: str_arg(i.label).unwrap_or_default(), id: i.id, flags: i.flags }).collect();
+    send(ui, Event::Select(tab, x, y, items));
 }
