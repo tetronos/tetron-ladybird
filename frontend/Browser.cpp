@@ -7,6 +7,7 @@
 #include <LibWebView/Application.h>
 
 #include "Browser.h"
+#include "Suggest.h"
 #include "TetronView.h"
 
 namespace Tetron {
@@ -93,6 +94,9 @@ void Browser::handle_message(tetron_msg const& msg)
         return;
     case TETRON_MSG_ACTIVATE_TAB:
         activate_tab(msg.tab);
+        return;
+    case TETRON_MSG_SUGGEST:
+        Suggest::query(msg);
         return;
     case TETRON_MSG_RESIZE:
         // Every tab has the terminal's size.
