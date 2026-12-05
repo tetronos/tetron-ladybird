@@ -98,32 +98,49 @@ impl Term {
     pub fn open(fd: RawFd) -> io::Result<Term> {
         let mut term = Term { fd, saved: None };
         let mut attrs = MaybeUninit::uninit();
-
-        // Save the settings to restore, then switch to raw input. Output flags
-        // are kept so newlines in log-free output still behave.
+        // Save the settings to restore, then switch to raw input.
         unsafe {
             if libc::tcgetattr(libc::STDIN_FILENO, attrs.as_mut_ptr()) != 0 {
                 return Err(io::Error::last_os_error());
             }
-            let saved = attrs.assume_init();
-            let mut raw = saved;
+            term.saved = Some(attrs.assume_init());
+        }
+        term.resume()?;
+        Ok(term)
+    }
+
+    /// Raw input and our modes: on start, and again after `suspend`. Output
+    /// flags are kept so newlines in log-free output still behave.
+    pub fn resume(&self) -> io::Result<()> {
+        let Some(saved) = self.saved else { return Ok(()) };
+        let mut raw = saved;
+        unsafe {
             libc::cfmakeraw(&mut raw);
             raw.c_oflag = saved.c_oflag;
             if libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw) != 0 {
                 return Err(io::Error::last_os_error());
             }
-            term.saved = Some(saved);
         }
-
-        let mut out = term.writer();
+        let mut out = self.writer();
         for mode in MODES {
             write!(out, "\x1b[?{mode}h")?;
         }
         // Hide the cursor; the UI shows it only while editing the URL.
         write!(out, "\x1b[?25l")?;
-        out.flush()?;
+        out.flush()
+    }
 
-        Ok(term)
+    /// The terminal as it was before us, for a while (a pager): the modes
+    /// reset in reverse order and the saved settings back.
+    pub fn suspend(&self) {
+        let Some(saved) = self.saved else { return };
+        let mut out = self.writer();
+        let _ = write!(out, "\x1b[0m\x1b[?25h");
+        for mode in MODES.iter().rev() {
+            let _ = write!(out, "\x1b[?{mode}l");
+        }
+        let _ = out.flush();
+        unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &saved) };
     }
 
     /// Ask the terminal whether it does Kitty graphics: a query (`a=q`, no
@@ -203,16 +220,10 @@ impl Term {
         }
     }
 
-    /// Reset the modes in reverse order and restore the saved settings.
+    /// Restore the terminal for good (exit).
     pub fn restore(&mut self) {
-        let Some(saved) = self.saved.take() else { return };
-        let mut out = self.writer();
-        let _ = write!(out, "\x1b[0m\x1b[?25h");
-        for mode in MODES.iter().rev() {
-            let _ = write!(out, "\x1b[?{mode}l");
-        }
-        let _ = out.flush();
-        unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &saved) };
+        self.suspend();
+        self.saved = None;
     }
 }
 

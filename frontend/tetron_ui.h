@@ -54,6 +54,7 @@ enum tetron_msg_kind {
     TETRON_MSG_DIALOG = 20,    /* the page's dialog closed: a = 1 OK, 0 Cancel; text = the prompt answer (OK only); tab */
     TETRON_MSG_SELECT = 21,    /* the <select> list closed: a = the chosen item's id, or -1 for none; tab */
     TETRON_MSG_SCREENSHOT = 22, /* save a picture of the whole page to the downloads directory; tab */
+    TETRON_MSG_SOURCE = 23,    /* the page source, for the pager: answered with tetron_ui_source; tab */
 };
 
 /* Find in page. The engine answers each step with tetron_ui_find_result. */
@@ -283,6 +284,9 @@ void tetron_ui_select(tetron_ui*, uint32_t tab, int32_t x, int32_t y, tetron_sel
 
 /* A short message for the status line (errors, downloads, screenshots). */
 void tetron_ui_notice(tetron_ui*, char const* text);
+
+/* The page source (TETRON_MSG_SOURCE), or NULL when there is none. */
+void tetron_ui_source(tetron_ui*, uint32_t tab, char const* text);
 
 /* Text the page copied (Ctrl+C on a selection, or a script): the UI puts it on
  * the terminal's clipboard with OSC 52. */

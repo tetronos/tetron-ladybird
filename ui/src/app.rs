@@ -56,6 +56,7 @@ pub mod kind {
     pub const DIALOG: u32 = 20;
     pub const SELECT: u32 = 21;
     pub const SCREENSHOT: u32 = 22;
+    pub const SOURCE: u32 = 23;
 }
 
 /// TETRON_MSG_FIND's a: search for the text, the next or previous match, end.
@@ -237,6 +238,8 @@ pub struct App {
     /// Find in page, while its bar is open.
     find: Option<FindBar>,
     notice: Option<(String, Instant)>,
+    /// Page source for the pager (see `source`).
+    pager: Option<String>,
     /// Hit areas from the last render: row, columns start..end.
     buttons: Vec<(u32, u32, u32, Button)>,
     outbox: Vec<Msg>,
@@ -278,6 +281,7 @@ impl App {
             editor: None,
             find: None,
             notice: None,
+            pager: None,
             buttons: Vec::new(),
             outbox: Vec::new(),
             menu: None,
@@ -646,6 +650,10 @@ impl App {
                 self.set_notice("taking a screenshot".into());
                 self.send(Msg { kind: kind::SCREENSHOT, ..Default::default() });
             }
+            Action::ViewSource => {
+                self.set_notice("getting the page source".into());
+                self.send(Msg { kind: kind::SOURCE, ..Default::default() });
+            }
             Action::Choose(id) => {
                 if let Some(tab) = self.select_tab.take() {
                     self.send(Msg { kind: kind::SELECT, tab, a: id as i32, ..Default::default() });
@@ -719,6 +727,20 @@ impl App {
     }
 
     /// Text the page put on the clipboard: to the terminal's clipboard.
+    /// The page source the engine sent (TETRON_MSG_SOURCE): shown in the
+    /// pager by the UI loop, if its tab is still the active one.
+    pub fn source(&mut self, tab: u32, text: String) {
+        if tab == self.active {
+            self.notice = None;
+            self.pager = Some(text);
+        }
+    }
+
+    /// Text waiting for the pager.
+    pub fn take_pager(&mut self) -> Option<String> {
+        self.pager.take()
+    }
+
     pub fn copy(&mut self, text: String) {
         self.run(Action::Copy(text));
     }

@@ -70,6 +70,9 @@ private:
     // Pictures (Kitty graphics): asked from the page with each frame's text.
     void request_media();
     void take_media(WebView::DebuggerValue const&);
+    // The page source for the pager (TETRON_MSG_SOURCE).
+    void request_source();
+    bool take_source(WebView::DebuggerValue const&);
     void send_media();
     void deliver_when_ready();
 

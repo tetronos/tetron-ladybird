@@ -10,6 +10,7 @@
 use std::ffi::{c_char, c_int, CStr, CString};
 use std::io::Read;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -81,6 +82,8 @@ enum Event {
     Dialog(u32, u32, String, String),
     /// A <select> list: tab, page device pixel below the box, its items.
     Select(u32, i32, i32, Vec<crate::menu::SelectItem>),
+    /// The page source for the pager: tab, text.
+    Source(u32, String),
     Stop,
 }
 
@@ -273,11 +276,23 @@ pub extern "C" fn tetron_ui_start(terminal_fd: c_int, wake_fd: c_int, argc: c_in
     // Input thread: blocking reads of the terminal. It stays blocked in read()
     // at exit; the process ends anyway, so it is not joined.
     let input_sender = sender.clone();
+    // While the pager has the terminal, its keys are not ours: the input
+    // thread polls instead of blocking in read(), and reads nothing then.
+    let input_paused = Arc::new(AtomicBool::new(false));
+    let paused = input_paused.clone();
     thread::spawn(move || {
         let mut parser = Parser::new();
         let mut buf = [0u8; 4096];
         let mut stdin = std::io::stdin();
         loop {
+            if paused.load(Ordering::Acquire) {
+                thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+            let mut fd = libc::pollfd { fd: libc::STDIN_FILENO, events: libc::POLLIN, revents: 0 };
+            if unsafe { libc::poll(&mut fd, 1, 100) } <= 0 || paused.load(Ordering::Acquire) {
+                continue;
+            }
             match stdin.read(&mut buf) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
@@ -333,11 +348,24 @@ pub extern "C" fn tetron_ui_start(terminal_fd: c_int, wake_fd: c_int, argc: c_in
                     Event::Find(tab, current, total) => app.set_find_result(tab, current, total),
                     Event::Dialog(tab, kind, message, default) => app.dialog(tab, kind, message, default),
                     Event::Select(tab, x, y, items) => app.select(tab, x, y, items),
+                    Event::Source(tab, text) => app.source(tab, text),
                     Event::Stop => stop = true,
                 }
             }
             if stop {
                 break;
+            }
+            if let Some(text) = app.take_pager() {
+                input_paused.store(true, Ordering::Release);
+                // The pictures go before the alternate screen does.
+                screen.clear_pictures();
+                let _ = screen.present(Vec::new(), None);
+                if let Err(error) = crate::pager::show(&term, "source.html", &text) {
+                    app.set_notice(error);
+                }
+                input_paused.store(false, Ordering::Release);
+                // Back on a cleared alternate screen: everything repaints.
+                screen.resize(size.cols, size.rows);
             }
             let new_size = term.size();
             if new_size != size {
@@ -505,6 +533,15 @@ pub extern "C" fn tetron_ui_hovered_link(ptr: *mut TetronUi, _tab: u32, url: *co
 pub extern "C" fn tetron_ui_notice(ptr: *mut TetronUi, text: *const c_char) {
     let Some(ui) = ui(ptr) else { return };
     send(ui, Event::Notice(str_arg(text).unwrap_or_default()));
+}
+
+#[no_mangle]
+pub extern "C" fn tetron_ui_source(ptr: *mut TetronUi, tab: u32, text: *const c_char) {
+    let Some(ui) = ui(ptr) else { return };
+    match str_arg(text) {
+        Some(text) => send(ui, Event::Source(tab, text)),
+        None => send(ui, Event::Notice("no page source".into())),
+    }
 }
 
 #[no_mangle]
