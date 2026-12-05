@@ -11,6 +11,7 @@
 #include <LibGfx/Bitmap.h>
 #include <LibGfx/SharedImageBuffer.h>
 #include <LibWebCommon/Page/InputEvent.h>
+#include <LibWebView/HistoryStore.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/PageBackingStores.h>
 #include <LibURL/Parser.h>
@@ -19,6 +20,7 @@
 #include <LibWebView/URL.h>
 
 #include "Browser.h"
+#include "History.h"
 #include "TetronView.h"
 
 #include <time.h>
@@ -394,6 +396,18 @@ void TetronView::apply_placeholder_names()
         "if(e.placeholder&&!(e.labels&&e.labels.length))e.setAttribute('aria-label',e.placeholder)};"
         "f();new MutationObserver(()=>{if(!t)t=setTimeout(f,500)})"
         ".observe(document.documentElement,{childList:true,subtree:true})})()"_string);
+}
+
+void TetronView::did_visit_page(URL::URL const& url, Optional<String> const& title, WebView::HistoryVisitTransition transition)
+{
+    if (auto* history = History::store(); history && is_private() == WebView::IsPrivate::No)
+        history->record_visit(url, title, UnixDateTime::now(), transition);
+}
+
+void TetronView::did_change_visited_page_title(URL::URL const& url, String const& title)
+{
+    if (auto* history = History::store(); history && is_private() == WebView::IsPrivate::No)
+        history->update_title(url, title);
 }
 
 void TetronView::did_request_context_menu(WebView::ContextMenuRequest request)

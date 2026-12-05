@@ -27,6 +27,7 @@
 #include <unistd.h>
 
 #include "Browser.h"
+#include "History.h"
 #include "TetronApplication.h"
 #include "TetronView.h"
 
@@ -120,6 +121,7 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
     Main::Arguments engine_arguments { .argc = 2, .argv = engine_argv, .strings = { engine_strings, 2 } };
     auto app = TRY(Tetron::TetronApplication::create(engine_arguments));
     app->set_ui(ui);
+    Tetron::History::start();
 
     auto theme_path = LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv);
     auto theme = TRY(Gfx::load_system_theme(theme_path.string()));

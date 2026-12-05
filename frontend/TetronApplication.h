@@ -9,8 +9,10 @@
 
 #include <LibCore/Promise.h>
 #include <LibWebView/Application.h>
+#include <LibWebView/HistoryStore.h>
 
 #include "Browser.h"
+#include "History.h"
 #include "TetronView.h"
 #include "tetron_ui.h"
 
@@ -85,6 +87,13 @@ public:
             }
         }
         WebView::Application::insert_clipboard_item(move(item));
+    }
+
+    // Clear browsing data in about:settings: the history we keep goes too.
+    virtual void did_clear_history_since(UnixDateTime since) const override
+    {
+        if (auto* history = History::store())
+            history->remove_entries_accessed_since(since);
     }
 
 private:
