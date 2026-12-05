@@ -252,13 +252,17 @@ void tetron_ui_tab_activated(tetron_ui*, uint32_t tab);
  * matches itself, as page text is drawn as cells. */
 void tetron_ui_find_result(tetron_ui*, uint32_t tab, uint32_t current, int32_t total);
 
-/* A dialog of the page: alert(), confirm() or prompt(). The page waits until
- * the UI answers with TETRON_MSG_DIALOG for the same tab. Strings are copied;
- * default_text is the prompt's starting answer, NULL for the others. */
+/* A dialog of the page: alert(), confirm(), prompt() or a file upload. The
+ * page waits until the UI answers with TETRON_MSG_DIALOG for the same tab.
+ * Strings are copied; default_text is the prompt's starting answer, NULL for
+ * the others. A file dialog's OK answer is the files' absolute paths, one
+ * per line. */
 enum tetron_dialog_kind {
     TETRON_DIALOG_ALERT = 0,
     TETRON_DIALOG_CONFIRM = 1,
     TETRON_DIALOG_PROMPT = 2,
+    TETRON_DIALOG_FILE = 3,  /* <input type=file>: one file */
+    TETRON_DIALOG_FILES = 4, /* <input type=file multiple>: one or more */
 };
 
 void tetron_ui_dialog(tetron_ui*, uint32_t tab, uint32_t kind, char const* message, char const* default_text);
