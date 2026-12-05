@@ -1,0 +1,132 @@
+//! Page dialogs (alert, confirm, prompt): where the box goes and how its
+//! message wraps. The page waits until the dialog is answered; app.rs keeps
+//! the state, draws the box from this layout and sends the answer.
+
+pub const ALERT: u32 = 0;
+pub const CONFIRM: u32 = 1;
+pub const PROMPT: u32 = 2;
+
+/// Widest the box gets, in cells.
+const MAX_WIDTH: u32 = 72;
+/// Narrowest: room for the title and both buttons.
+const MIN_WIDTH: u32 = 32;
+
+/// Where the parts of a dialog box are, in cells.
+#[derive(Debug, PartialEq)]
+pub struct Layout {
+    pub col: u32,
+    pub row: u32,
+    pub width: u32,
+    pub height: u32,
+    /// The message, one entry per row.
+    pub lines: Vec<String>,
+    /// The prompt's text field row, None for alert and confirm.
+    pub field_row: Option<u32>,
+    pub buttons_row: u32,
+}
+
+/// `text` broken into lines of at most `width` characters, at spaces where
+/// possible; at most `max_lines`, the last ending in … when cut short.
+pub fn wrap(text: &str, width: usize, max_lines: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut lines = Vec::new();
+    for paragraph in text.split('\n') {
+        let mut line = String::new();
+        let mut len = 0;
+        for word in paragraph.split(' ') {
+            let mut word: Vec<char> = word.chars().filter(|c| !c.is_control()).collect();
+            // A word too long for a line is broken where the line ends.
+            while len + usize::from(len > 0) + word.len() > width {
+                if len == 0 {
+                    line.extend(word.drain(..width));
+                }
+                lines.push(std::mem::take(&mut line));
+                len = 0;
+            }
+            if len > 0 {
+                line.push(' ');
+                len += 1;
+            }
+            line.extend(word.iter());
+            len += word.len();
+        }
+        lines.push(line);
+    }
+    while lines.len() > 1 && lines.last().is_some_and(|l| l.is_empty()) {
+        lines.pop();
+    }
+    if lines.len() > max_lines {
+        lines.truncate(max_lines.max(1));
+        let last = lines.last_mut().unwrap();
+        let mut chars: Vec<char> = last.chars().collect();
+        chars.truncate(width - 1);
+        *last = chars.into_iter().chain(['…']).collect();
+    }
+    lines
+}
+
+/// The box for a dialog of `kind` with `message`, centred across `cols`,
+/// near the top of the page rows `top`..`top + rows`.
+pub fn layout(kind: u32, message: &str, cols: u32, top: u32, rows: u32) -> Layout {
+    let width = (message.chars().count() as u32 + 4).clamp(MIN_WIDTH, MAX_WIDTH).min(cols);
+    // Border, message, a blank row, the field, the buttons, border.
+    let fixed = 4 + u32::from(kind == PROMPT);
+    let max_lines = rows.saturating_sub(fixed).max(1) as usize;
+    let lines = wrap(message, width.saturating_sub(4) as usize, max_lines);
+    let height = fixed + lines.len() as u32;
+    let col = (cols - width) / 2;
+    let row = top + rows.saturating_sub(height) / 4;
+    let field_row = (kind == PROMPT).then(|| row + 1 + lines.len() as u32 + 1);
+    let buttons_row = row + height - 2;
+    Layout { col, row, width, height, lines, field_row, buttons_row }
+}
+
+/// The site part of a URL, for the dialog's title.
+pub fn host(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let host = &rest[..end];
+    host.rsplit_once('@').map_or(host, |(_, h)| h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wraps_at_spaces_and_breaks_long_words() {
+        assert_eq!(wrap("one two three", 7, 9), ["one two", "three"]);
+        assert_eq!(wrap("abcdefghij", 4, 9), ["abcd", "efgh", "ij"]);
+        assert_eq!(wrap("a\nb", 10, 9), ["a", "b"]);
+        assert_eq!(wrap("", 10, 9), [""]);
+    }
+
+    #[test]
+    fn cuts_long_messages_with_an_ellipsis() {
+        assert_eq!(wrap("aa bb cc dd", 2, 2), ["aa", "b…"]);
+    }
+
+    #[test]
+    fn prompt_has_a_field_row_between_message_and_buttons() {
+        let l = layout(PROMPT, "Name?", 80, 2, 20);
+        assert_eq!(l.width, MIN_WIDTH);
+        assert_eq!(l.col, (80 - MIN_WIDTH) / 2);
+        assert_eq!(l.field_row, Some(l.row + 3));
+        assert_eq!(l.buttons_row, l.row + l.height - 2);
+        assert!(l.field_row.unwrap() < l.buttons_row);
+        assert_eq!(layout(CONFIRM, "Sure?", 80, 2, 20).field_row, None);
+    }
+
+    #[test]
+    fn fits_a_small_terminal() {
+        let l = layout(ALERT, &"word ".repeat(200), 20, 2, 8);
+        assert!(l.width <= 20 && l.row + l.height <= 10);
+    }
+
+    #[test]
+    fn hosts() {
+        assert_eq!(host("https://user@example.org:8080/a?b"), "example.org:8080");
+        assert_eq!(host("file:///home/x"), "");
+        assert_eq!(host("about:blank"), "about:blank");
+    }
+}

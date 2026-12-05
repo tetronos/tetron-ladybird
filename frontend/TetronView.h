@@ -48,6 +48,8 @@ private:
     void apply_placeholder_names();
     void apply_mark_styles();
     void apply_viewport();
+    void take_page_screenshot();
+    void open_select(Gfx::IntPoint, Vector<Web::HTML::SelectItem> const&);
 
     // Page text comes from the accessibility tree: every text leaf with the
     // position and color of each character. Asked for after a load and after
@@ -111,6 +113,11 @@ private:
     i64 m_sync_until { 0 };   // frames before this time are synced
     i64 m_last_sync { 0 };    // when text and media were last asked for
     RefPtr<Core::Timer> m_frame_timeout;
+    // A screenshot paints at one device pixel per CSS pixel; meanwhile the
+    // view's frames are of that size and do not go to the UI.
+    bool m_screenshot_pending { false };
+    // The dialog the page waits on (tetron_dialog_kind), until the UI answers.
+    Optional<u32> m_dialog;
 };
 
 }

@@ -159,12 +159,84 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
         if (m_active)
             tetron_ui_hovered_link(m_ui, m_id, nullptr);
     };
+    // Dialogs: the UI shows them over the page and answers with
+    // TETRON_MSG_DIALOG; the page waits until then.
     on_request_alert = [this](Utf16String const& message) {
-        // Dialogs get proper UI later; for now show the text and dismiss.
-        auto text = ByteString::formatted("alert: {}", message.to_utf8());
-        tetron_ui_notice(m_ui, text.characters());
-        alert_closed();
+        m_dialog = TETRON_DIALOG_ALERT;
+        tetron_ui_dialog(m_ui, m_id, TETRON_DIALOG_ALERT, message.to_utf8().to_byte_string().characters(), nullptr);
     };
+    on_request_confirm = [this](Utf16String const& message) {
+        m_dialog = TETRON_DIALOG_CONFIRM;
+        tetron_ui_dialog(m_ui, m_id, TETRON_DIALOG_CONFIRM, message.to_utf8().to_byte_string().characters(), nullptr);
+    };
+    on_request_prompt = [this](Utf16String const& message, Utf16String const& default_) {
+        m_dialog = TETRON_DIALOG_PROMPT;
+        tetron_ui_dialog(m_ui, m_id, TETRON_DIALOG_PROMPT, message.to_utf8().to_byte_string().characters(), default_.to_utf8().to_byte_string().characters());
+    };
+    on_request_select_dropdown = [this](Gfx::IntPoint position, i32, Vector<Web::HTML::SelectItem> items) {
+        open_select(position, items);
+    };
+}
+
+// The list of a <select>, flattened: a group is its heading, then its options.
+void TetronView::open_select(Gfx::IntPoint position, Vector<Web::HTML::SelectItem> const& items)
+{
+    Vector<ByteString> labels;
+    Vector<tetron_select_item> list;
+    auto option = [&](Web::HTML::SelectItemOption const& item, u32 flags) {
+        labels.append(item.label.to_utf8().to_byte_string());
+        flags |= (item.selected ? TETRON_SELECT_SELECTED : 0) | (item.disabled ? TETRON_SELECT_DISABLED : 0);
+        list.append({ nullptr, item.id, flags });
+    };
+    for (auto const& item : items) {
+        item.visit(
+            [&](Web::HTML::SelectItemOption const& item) { option(item, 0); },
+            [&](Web::HTML::SelectItemOptionGroup const& group) {
+                labels.append(group.label.to_utf8().to_byte_string());
+                list.append({ nullptr, 0, TETRON_SELECT_GROUP });
+                for (auto const& item : group.items)
+                    option(item, TETRON_SELECT_IN_GROUP);
+            },
+            [&](Web::HTML::SelectItemSeparator const&) {
+                labels.append({});
+                list.append({ nullptr, 0, TETRON_SELECT_SEPARATOR });
+            });
+    }
+    // Labels are all appended first: the vector may move them while it grows.
+    for (size_t i = 0; i < list.size(); ++i)
+        list[i].label = labels[i].characters();
+    trace(MUST(String::formatted("select list, {} items at {},{}", list.size(), position.x(), position.y())));
+    tetron_ui_select(m_ui, m_id, position.x(), position.y(), list.data(), list.size());
+}
+
+// A picture of the whole page, saved to the downloads directory. The view
+// paints at a few device pixels per cell, too few for a picture: the page is
+// painted once at one device pixel per CSS pixel (the same layout), as a
+// desktop browser at 100%, and the viewport goes back after.
+void TetronView::take_page_screenshot()
+{
+    if (m_screenshot_pending)
+        return;
+    m_screenshot_pending = true;
+    double ratio = 1.0;
+    auto size = ui_viewport(m_ui, ratio);
+    m_device_pixel_ratio = 1.0;
+    reset_viewport_size({ max(1, static_cast<int>(size.width().value() / ratio)), max(1, static_cast<int>(size.height().value() / ratio)) });
+    auto done = [weak_this = make_weak_ptr<TetronView>()] {
+        if (!weak_this)
+            return;
+        weak_this->m_screenshot_pending = false;
+        weak_this->apply_viewport();
+    };
+    take_screenshot(ScreenshotType::Full)
+        ->when_resolved([this, done](auto const& path) {
+            tetron_ui_notice(m_ui, ByteString::formatted("screenshot saved to {}", path).characters());
+            done();
+        })
+        .when_rejected([this, done](auto const& error) {
+            tetron_ui_notice(m_ui, ByteString::formatted("screenshot failed: {}", error).characters());
+            done();
+        });
 }
 
 void TetronView::send_page_state()
@@ -671,7 +743,7 @@ void TetronView::did_accept_presented_backing_store(i32, Gfx::IntRect)
 {
     // Several presentations can arrive before the event loop is idle again:
     // take the latest one once.
-    if (m_frame_scheduled)
+    if (m_frame_scheduled || m_screenshot_pending)
         return;
     m_frame_scheduled = true;
     Core::deferred_invoke([weak_this = make_weak_ptr<TetronView>()] {
@@ -978,6 +1050,24 @@ void TetronView::handle_message(tetron_msg const& msg)
             do_context_menu_media_action(actions[msg.a]);
         break;
     }
+    case TETRON_MSG_DIALOG: {
+        // Only the dialog the page is waiting for is answered.
+        bool ok = msg.a != 0;
+        auto kind = exchange(m_dialog, Optional<u32> {});
+        if (kind == TETRON_DIALOG_ALERT)
+            alert_closed();
+        else if (kind == TETRON_DIALOG_CONFIRM)
+            confirm_closed(ok);
+        else if (kind == TETRON_DIALOG_PROMPT)
+            prompt_closed(ok ? Optional<Utf16String> { Utf16String::from_utf8(StringView { msg.text ? msg.text : "", msg.text ? strlen(msg.text) : 0 }) } : Optional<Utf16String> {});
+        break;
+    }
+    case TETRON_MSG_SELECT:
+        select_dropdown_closed(msg.a >= 0 ? Optional<u32> { static_cast<u32>(msg.a) } : Optional<u32> {});
+        break;
+    case TETRON_MSG_SCREENSHOT:
+        take_page_screenshot();
+        break;
     case TETRON_MSG_FIND:
         // Each step scrolls the current match into view.
         switch (msg.a) {

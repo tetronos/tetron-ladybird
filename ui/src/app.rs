@@ -14,8 +14,9 @@ use std::time::{Duration, Instant};
 use crate::gfx::{Color, Point};
 use crate::input::{self, Input, Key, MouseKind, ALT, CTRL, SHIFT};
 use crate::bookmarks::Bookmarks;
+use crate::dialog;
 use crate::find;
-use crate::menu::{self, Action, Menu, Target};
+use crate::menu::{self, Action, Menu, SelectItem, Target};
 use crate::images::MediaRect;
 use crate::screen::{Frame, Screen, TextChar, CELL_H, CELL_W};
 use crate::term::{Graphics, TermSize};
@@ -52,6 +53,9 @@ pub mod kind {
     pub const DOWNLOAD: u32 = 17;
     pub const MEDIA: u32 = 18;
     pub const FIND: u32 = 19;
+    pub const DIALOG: u32 = 20;
+    pub const SELECT: u32 = 21;
+    pub const SCREENSHOT: u32 = 22;
 }
 
 /// TETRON_MSG_FIND's a: search for the text, the next or previous match, end.
@@ -108,6 +112,8 @@ enum Button {
     FindPrevious,
     FindNext,
     FindClose,
+    DialogOk,
+    DialogCancel,
 }
 
 #[derive(Default)]
@@ -191,6 +197,18 @@ struct FindBar {
     result: Option<(u32, Option<u32>)>,
 }
 
+/// A page dialog waiting for an answer: its tab, kind (dialog::ALERT, ...),
+/// message, and the prompt's answer being typed.
+struct Dialog {
+    tab: u32,
+    kind: u32,
+    message: String,
+    editor: Editor,
+}
+
+const DIALOG_BG: Color = Color::new(240, 240, 240);
+const DIALOG_BORDER: Color = Color::new(120, 120, 120);
+
 pub struct App {
     size: TermSize,
     zoom: f64,
@@ -224,6 +242,12 @@ pub struct App {
     outbox: Vec<Msg>,
     /// The right-click menu, while open.
     menu: Option<Menu>,
+    /// The tab whose <select> list the menu is: it gets an answer however
+    /// the menu closes.
+    select_tab: Option<u32>,
+    /// Page dialogs waiting for an answer, at most one per tab; the active
+    /// tab's is shown, and takes the page's keys and clicks.
+    dialogs: Vec<Dialog>,
     /// Bookmarks, the file they live in, and the start page made from them
     /// (its file and its URL).
     bookmarks: Bookmarks,
@@ -257,6 +281,8 @@ impl App {
             buttons: Vec::new(),
             outbox: Vec::new(),
             menu: None,
+            select_tab: None,
+            dialogs: Vec::new(),
             bookmarks: Bookmarks::default(),
             bookmarks_path: None,
             start_page_path: None,
@@ -307,6 +333,7 @@ impl App {
         let first = self.active == 0;
         // Find is per page: the bar closes with the tab it searched.
         self.close_find();
+        self.close_menu();
         self.active = tab;
         // The new tab's frame and text come next; do not show the old ones.
         self.frame = None;
@@ -320,6 +347,11 @@ impl App {
 
     pub fn tab_closed(&mut self, tab: u32) {
         self.tabs.retain(|(id, _)| *id != tab);
+        self.dialogs.retain(|d| d.tab != tab);
+        if self.select_tab == Some(tab) {
+            self.select_tab = None;
+            self.menu = None;
+        }
     }
 
     fn new_tab(&mut self) {
@@ -511,7 +543,76 @@ impl App {
         let (px_w, px_h) = self.cell_px();
         let col = (x.max(0) as u32) / px_w;
         let row = (y.max(0) as u32) / px_h + PAGE_TOP;
+        self.close_menu();
         self.menu = Some(Menu::new(items, col + 1, row + 1, self.size.cols, self.size.rows - 1, PAGE_TOP));
+    }
+
+    /// A <select> on the page opened: its list as a menu below the box.
+    pub fn select(&mut self, tab: u32, x: i32, y: i32, list: Vec<SelectItem>) {
+        let (items, selected) = Menu::build_select(&list);
+        if tab != self.active || items.is_empty() {
+            self.send(Msg { kind: kind::SELECT, tab, a: -1, ..Default::default() });
+            return;
+        }
+        self.close_menu();
+        let (px_w, px_h) = self.cell_px();
+        let col = (x.max(0) as u32) / px_w;
+        let row = (y.max(0) as u32).div_ceil(px_h) + PAGE_TOP;
+        let mut menu = Menu::new(items, col, row, self.size.cols, self.size.rows - 1, PAGE_TOP);
+        menu.select(selected);
+        menu.armed = false;
+        self.menu = Some(menu);
+        self.select_tab = Some(tab);
+    }
+
+    /// Close the menu; a <select> list closed without a choice says so.
+    fn close_menu(&mut self) {
+        self.menu = None;
+        if let Some(tab) = self.select_tab.take() {
+            self.send(Msg { kind: kind::SELECT, tab, a: -1, ..Default::default() });
+        }
+    }
+
+    /// A page dialog for `tab` (alert, confirm, prompt). The page waits.
+    pub fn dialog(&mut self, tab: u32, kind: u32, message: String, default: String) {
+        self.dialogs.retain(|d| d.tab != tab);
+        let text: Vec<char> = default.chars().collect();
+        let editor = Editor { cursor: text.len(), selected: !text.is_empty(), text };
+        self.dialogs.push(Dialog { tab, kind, message, editor });
+        if tab == self.active {
+            self.close_menu();
+            self.editor = None;
+            if let Some(find) = self.find.as_mut() {
+                find.focused = false;
+            }
+        }
+    }
+
+    fn active_dialog(&mut self) -> Option<&mut Dialog> {
+        let tab = self.active;
+        self.dialogs.iter_mut().find(|d| d.tab == tab)
+    }
+
+    /// Answer the active tab's dialog: OK (with the prompt's text) or Cancel.
+    fn answer_dialog(&mut self, ok: bool) {
+        let tab = self.active;
+        let Some(i) = self.dialogs.iter().position(|d| d.tab == tab) else { return };
+        let dialog = self.dialogs.remove(i);
+        let text = (ok && dialog.kind == dialog::PROMPT).then(|| dialog.editor.text());
+        self.send(Msg { kind: kind::DIALOG, tab, a: ok as i32, text, ..Default::default() });
+    }
+
+    /// Keys while the active tab has a dialog: Enter is OK, Esc Cancel, the
+    /// prompt's field takes the editing keys. False for other keys.
+    fn dialog_key(&mut self, ch: char, key: Key, mods: u32) -> bool {
+        let Some(dialog) = self.active_dialog() else { return false };
+        match key {
+            Key::Enter => self.answer_dialog(true),
+            Key::Escape => self.answer_dialog(false),
+            _ if dialog.kind == dialog::PROMPT => return dialog.editor.edit(ch, key, mods).is_some(),
+            _ => return false,
+        }
+        true
     }
 
     fn run(&mut self, action: Action) {
@@ -541,6 +642,16 @@ impl App {
             Action::Media(a) => self.send(Msg { kind: kind::MEDIA, a, ..Default::default() }),
             Action::Bookmark => self.bookmark_page(),
             Action::Find => self.open_find(),
+            Action::Screenshot => {
+                self.set_notice("taking a screenshot".into());
+                self.send(Msg { kind: kind::SCREENSHOT, ..Default::default() });
+            }
+            Action::Choose(id) => {
+                if let Some(tab) = self.select_tab.take() {
+                    self.send(Msg { kind: kind::SELECT, tab, a: id as i32, ..Default::default() });
+                }
+            }
+            Action::Heading | Action::Disabled => (),
         }
     }
 
@@ -559,10 +670,13 @@ impl App {
             MouseKind::Move => {
                 if let Some(i) = item {
                     menu.selected = i;
+                    menu.armed = true;
                 }
             }
-            MouseKind::Down if !menu.contains(col, row) => self.menu = None,
-            MouseKind::Down => (),
+            MouseKind::Down if !menu.contains(col, row) => self.close_menu(),
+            MouseKind::Down => menu.armed = true,
+            // The release of the click that opened a <select> list.
+            MouseKind::Up if !menu.armed => menu.armed = true,
             MouseKind::Up => {
                 // The release of the right click that opened the menu lands on
                 // its first item: only act on a left release, or a right one
@@ -572,6 +686,8 @@ impl App {
                     if button == input::LEFT || i != 0 {
                         self.menu = None;
                         self.run(action);
+                        // A <select> list closed by its own choice is answered.
+                        self.close_menu();
                     }
                 }
             }
@@ -581,15 +697,23 @@ impl App {
 
     fn menu_key(&mut self, key: Key) -> bool {
         let Some(menu) = self.menu.as_mut() else { return false };
+        let page = menu.shown.saturating_sub(1).max(1) as i32;
         match key {
-            Key::Up => menu.selected = menu.selected.checked_sub(1).unwrap_or(menu.items.len() - 1),
-            Key::Down | Key::Tab => menu.selected = (menu.selected + 1) % menu.items.len(),
+            Key::Up => menu.step(-1, true),
+            Key::Down | Key::Tab => menu.step(1, true),
+            Key::PageUp => menu.step(-page, false),
+            Key::PageDown => menu.step(page, false),
+            Key::Home => menu.step(-(menu.items.len() as i32), false),
+            Key::End => menu.step(menu.items.len() as i32, false),
             Key::Enter => {
                 let action = menu.items[menu.selected].1.clone();
-                self.menu = None;
-                self.run(action);
+                if action.active() {
+                    self.menu = None;
+                    self.run(action);
+                }
+                self.close_menu();
             }
-            _ => self.menu = None,
+            _ => self.close_menu(),
         }
         true
     }
@@ -682,6 +806,11 @@ impl App {
     pub fn handle(&mut self, event: Input) {
         match event {
             Input::Key { ch, key, mods } => self.key(ch, key, mods),
+            Input::Paste(text) if self.editor.is_none() && self.active_dialog().is_some() => {
+                if let Some(dialog) = self.active_dialog().filter(|d| d.kind == dialog::PROMPT) {
+                    text.chars().filter(|c| !c.is_control()).for_each(|c| dialog.editor.insert(c));
+                }
+            }
             Input::Paste(text) => match (self.editor.as_mut(), self.find.as_mut().filter(|f| f.focused)) {
                 (Some(editor), _) => text.chars().filter(|c| !c.is_control()).for_each(|c| editor.insert(c)),
                 (None, Some(find)) => {
@@ -691,7 +820,14 @@ impl App {
                 (None, None) => self.send(Msg { kind: kind::PASTE, text: Some(text), ..Default::default() }),
             },
             Input::Mouse { kind: mouse, button, col, row, mods } => self.mouse(mouse, button, col, row, mods),
+            Input::Wheel { col, row, dy, .. } if self.menu.as_ref().is_some_and(|m| m.contains(col, row)) => {
+                if let Some(menu) = self.menu.as_mut() {
+                    menu.scroll_by(dy * WHEEL_ROWS as i32);
+                }
+            }
             Input::Wheel { col, row, dx, dy, mods } => {
+                // The page moves under an open menu (a <select> list): close it.
+                self.close_menu();
                 if self.in_page(row) {
                     // Ladybird reads wheel deltas in CSS pixels: a cell row is
                     // px_h device pixels, px_h / ratio CSS pixels.
@@ -727,6 +863,8 @@ impl App {
             Button::FindPrevious => self.find_step(find_step::PREVIOUS),
             Button::FindNext => self.find_step(find_step::NEXT),
             Button::FindClose => self.close_find(),
+            Button::DialogOk => self.answer_dialog(true),
+            Button::DialogCancel => self.answer_dialog(false),
             _ => (),
         }
     }
@@ -741,6 +879,7 @@ impl App {
         };
         let items = Menu::build_address(&url, &page.title);
         if !items.is_empty() {
+            self.close_menu();
             self.menu = Some(Menu::new(items, col, row + 1, self.size.cols, self.size.rows - 1, row + 1));
         }
     }
@@ -782,6 +921,17 @@ impl App {
         // Status line: the find bar's field and buttons, on release of the left button.
         if row == self.size.rows - 1 {
             let hit = self.buttons.iter().find(|(r, start, end, _)| *r == row && col >= *start && col < *end).map(|b| b.3);
+            if let (MouseKind::Up, input::LEFT, Some(b)) = (mouse, button, hit) {
+                self.press(b);
+            }
+            return;
+        }
+        // A dialog: its buttons, and nothing else on the page, take clicks.
+        if self.active_dialog().is_some() {
+            let hit = self.buttons.iter().find(|(r, start, end, _)| *r == row && col >= *start && col < *end).map(|b| b.3);
+            if mouse == MouseKind::Down {
+                self.editor = None;
+            }
             if let (MouseKind::Up, input::LEFT, Some(b)) = (mouse, button, hit) {
                 self.press(b);
             }
@@ -846,10 +996,14 @@ impl App {
             }
             return;
         }
+        if self.dialog_key(ch, key, mods) {
+            return;
+        }
         if self.find.as_ref().is_some_and(|f| f.focused) {
             self.find_key(ch, key, mods);
             return;
         }
+        let waiting = self.active_dialog().is_some();
 
         // Browser shortcuts; everything else goes to the page.
         match (key, ch, mods) {
@@ -871,6 +1025,8 @@ impl App {
             }
             (Key::Left, _, ALT) => self.press(Button::Back),
             (Key::Right, _, ALT) => self.press(Button::Forward),
+            // A page with a dialog open gets no keys until it is answered.
+            _ if waiting => (),
             _ => self.send(Msg { kind: kind::KEY, a: ch as i32, b: key.abi() as i32, modifiers: mods, ..Default::default() }),
         }
     }
@@ -878,6 +1034,57 @@ impl App {
     fn quit(&mut self) {
         self.quit = true;
         self.send(Msg { kind: kind::QUIT, ..Default::default() });
+    }
+
+    /// The active tab's dialog over the page, its buttons added to the hit
+    /// areas. Some(the prompt's cursor) when it has a dialog.
+    fn draw_dialog(&mut self, screen: &Screen, cells: &mut [crate::output::Cell]) -> Option<Option<Point>> {
+        let d = self.dialogs.iter().find(|d| d.tab == self.active)?;
+        let l = dialog::layout(d.kind, &d.message, self.size.cols, PAGE_TOP, self.page_rows());
+        let inner = l.width.saturating_sub(2);
+        let title = format!(" {} ", dialog::host(&self.page().url));
+        let title = if title.trim().is_empty() { " The page says ".to_owned() } else { title };
+        let top: String = format!("┌─{title}").chars().chain(std::iter::repeat('─')).take(l.width as usize - 1).chain(['┐']).collect();
+        screen.draw_text(cells, l.col, l.row, &top, DIALOG_BORDER, DIALOG_BG, l.width);
+        for r in l.row + 1..l.row + l.height - 1 {
+            screen.draw_text(cells, l.col, r, "│", DIALOG_BORDER, DIALOG_BG, 1);
+            screen.fill(cells, l.col + 1, r, inner, DIALOG_BG);
+            screen.draw_text(cells, l.col + l.width - 1, r, "│", DIALOG_BORDER, DIALOG_BG, 1);
+        }
+        let bottom: String = format!("└{}┘", "─".repeat(inner as usize));
+        screen.draw_text(cells, l.col, l.row + l.height - 1, &bottom, DIALOG_BORDER, DIALOG_BG, l.width);
+        for (i, line) in l.lines.iter().enumerate() {
+            screen.draw_text(cells, l.col + 2, l.row + 1 + i as u32, line, BAR_FG, DIALOG_BG, inner.saturating_sub(2));
+        }
+        let mut cursor = None;
+        if let Some(r) = l.field_row {
+            let width = inner.saturating_sub(2);
+            screen.fill(cells, l.col + 2, r, width, FIELD_BG);
+            let room = width.saturating_sub(2);
+            let editor = &d.editor;
+            let start = editor.cursor.saturating_sub(room as usize);
+            let shown: String = editor.text[start..].iter().collect();
+            let (fg, bg) = if editor.selected && !editor.text.is_empty() { (SELECTION_FG, SELECTION_BG) } else { (FIELD_FG, FIELD_BG) };
+            screen.draw_text(cells, l.col + 3, r, &shown, fg, bg, room);
+            if self.editor.is_none() {
+                cursor = Some(Point::new((l.col + 3 + (editor.cursor - start) as u32) as i32, r as i32));
+            }
+        }
+        // Buttons at the right: OK (the default, highlighted), and Cancel
+        // for confirm and prompt.
+        let mut buttons = vec![(" OK ", Button::DialogOk, true)];
+        if d.kind != dialog::ALERT {
+            buttons.push((" Cancel ", Button::DialogCancel, false));
+        }
+        let total: u32 = buttons.iter().map(|(label, _, _)| label.chars().count() as u32 + 1).sum();
+        let mut x = (l.col + l.width).saturating_sub(total + 2);
+        for (label, button, default) in buttons {
+            let (fg, bg) = if default { (SELECTION_FG, SELECTION_BG) } else { (BAR_FG, BAR_BG) };
+            let width = screen.draw_text(cells, x, l.buttons_row, label, fg, bg, label.chars().count() as u32);
+            self.buttons.push((l.buttons_row, x, x + width, button));
+            x += width + 1;
+        }
+        Some(cursor)
     }
 
     /// Draw everything into `screen`.
@@ -902,7 +1109,11 @@ impl App {
         let frame_fits = self.frame.as_ref().map_or(false, |f| f.width == self.size.cols * px_w);
         match &self.frame {
             Some(frame) if self.graphics == Graphics::Kitty && frame_fits => {
-                let covers: Vec<_> = self.menu.iter().map(|m| (m.col, m.row, m.size().0, m.size().1)).collect();
+                let mut covers: Vec<_> = self.menu.iter().map(|m| (m.col, m.row, m.size().0, m.size().1)).collect();
+                if let Some(d) = self.dialogs.iter().find(|d| d.tab == self.active) {
+                    let l = dialog::layout(d.kind, &d.message, self.size.cols, PAGE_TOP, self.page_rows());
+                    covers.push((l.col, l.row, l.width, l.height));
+                }
                 screen.draw_pictures(frame, &self.media, PAGE_TOP, self.page_rows(), &covers);
             }
             _ => screen.clear_pictures(),
@@ -1033,6 +1244,9 @@ impl App {
             screen.draw_text(&mut cells, x, row, &self.page().title, STATUS_FG, STATUS_BG, room);
         }
 
+        if let Some(c) = self.draw_dialog(screen, &mut cells) {
+            cursor = cursor.or(c);
+        }
         if let Some(menu) = &self.menu {
             menu.draw(screen, &mut cells);
             cursor = None;
@@ -1107,6 +1321,59 @@ mod tests {
         }
         app.handle(Input::Key { ch: '\0', key: Key::Enter, mods: 0 });
         assert_eq!(app.take_messages(), [Msg { kind: kind::NAVIGATE, text: Some("wikipedia.org".into()), ..Default::default() }]);
+    }
+
+    #[test]
+    fn a_prompt_takes_keys_and_answers_with_its_text() {
+        let mut app = app();
+        app.dialog(1, dialog::PROMPT, "Name?".into(), "ab".into());
+        app.take_messages();
+        // The default is selected: typing replaces it.
+        for c in "xy".chars() {
+            app.handle(Input::Key { ch: c, key: Key::None, mods: 0 });
+        }
+        assert!(app.take_messages().is_empty(), "keys go to the dialog, not the page");
+        app.handle(Input::Key { ch: '\0', key: Key::Enter, mods: 0 });
+        assert_eq!(app.take_messages(), [Msg { kind: kind::DIALOG, tab: 1, a: 1, text: Some("xy".into()), ..Default::default() }]);
+        app.handle(Input::Key { ch: 'z', key: Key::None, mods: 0 });
+        assert_eq!(app.take_messages()[0].kind, kind::KEY, "answered: keys reach the page again");
+    }
+
+    #[test]
+    fn a_confirm_is_cancelled_with_escape_or_its_button() {
+        let mut app = app();
+        app.dialog(1, dialog::CONFIRM, "Sure?".into(), String::new());
+        app.handle(Input::Key { ch: 'q', key: Key::None, mods: 0 });
+        app.handle(Input::Key { ch: '\0', key: Key::Escape, mods: 0 });
+        assert_eq!(app.take_messages(), [Msg { kind: kind::DIALOG, tab: 1, a: 0, ..Default::default() }]);
+        app.dialog(1, dialog::CONFIRM, "Sure?".into(), String::new());
+        let mut screen = Screen::new(std::fs::File::create("/dev/null").unwrap()).unwrap();
+        app.render(&mut screen).unwrap();
+        let &(row, col, _, _) = app.buttons.iter().find(|b| b.3 == Button::DialogCancel).unwrap();
+        app.handle(Input::Mouse { kind: MouseKind::Down, button: input::LEFT, col, row, mods: 0 });
+        app.handle(Input::Mouse { kind: MouseKind::Up, button: input::LEFT, col, row, mods: 0 });
+        assert_eq!(app.take_messages(), [Msg { kind: kind::DIALOG, tab: 1, a: 0, ..Default::default() }]);
+    }
+
+    #[test]
+    fn a_select_list_answers_its_choice_or_none() {
+        let item = |label: &str, id| SelectItem { label: label.into(), id, flags: 0 };
+        let mut app = app();
+        app.select(1, 20, 20, vec![item("a", 7), item("b", 8)]);
+        app.handle(Input::Key { ch: '\0', key: Key::Down, mods: 0 });
+        app.handle(Input::Key { ch: '\0', key: Key::Enter, mods: 0 });
+        assert_eq!(app.take_messages(), [Msg { kind: kind::SELECT, tab: 1, a: 8, ..Default::default() }]);
+        app.select(1, 20, 20, vec![item("a", 7)]);
+        app.handle(Input::Key { ch: '\0', key: Key::Escape, mods: 0 });
+        assert_eq!(app.take_messages(), [Msg { kind: kind::SELECT, tab: 1, a: -1, ..Default::default() }]);
+        // The release of the click that opened the list chooses nothing.
+        app.select(1, 20, 20, vec![item("a", 7)]);
+        let (col, row) = { let m = app.menu.as_ref().unwrap(); (m.col + 1, m.row + 1) };
+        app.handle(Input::Mouse { kind: MouseKind::Up, button: input::LEFT, col, row, mods: 0 });
+        assert!(app.take_messages().is_empty());
+        app.handle(Input::Mouse { kind: MouseKind::Down, button: input::LEFT, col, row, mods: 0 });
+        app.handle(Input::Mouse { kind: MouseKind::Up, button: input::LEFT, col, row, mods: 0 });
+        assert_eq!(app.take_messages(), [Msg { kind: kind::SELECT, tab: 1, a: 7, ..Default::default() }]);
     }
 
     #[test]
