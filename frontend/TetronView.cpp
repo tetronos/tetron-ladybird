@@ -470,6 +470,31 @@ void TetronView::apply_placeholder_names()
         "if(e.placeholder&&!(e.labels&&e.labels.length))e.setAttribute('aria-label',e.placeholder)};"
         "f();new MutationObserver(()=>{if(!t)t=setTimeout(f,500)})"
         ".observe(document.documentElement,{childList:true,subtree:true})})()"_string);
+
+    // Controls whose text the tree lacks: an input button (button, submit,
+    // reset) has its label as name but no text leaf; a file, date, time or
+    // color input is not in the tree at all. Each gets an aria-label with
+    // what it shows ("Browse… No file selected.", the chosen file, the date)
+    // and, where it has no role, role=button, which brings it into the tree.
+    // The label starts with U+2063 (invisible separator): send_text() draws
+    // only names with that mark, so a site's own label on an icon button is
+    // not drawn over its icon. A site's own aria-label is left alone. Labels
+    // follow the value on change and input events, and new controls as for
+    // placeholders.
+    run_javascript(
+        "(()=>{if(document.__tetronControls)return;document.__tetronControls=1;const M='\u2063';"
+        "const q='input[type=file],input[type=date],input[type=time],input[type=datetime-local],input[type=month],"
+        "input[type=week],input[type=color],input[type=button],input[type=submit],input[type=reset]';"
+        "const text=e=>{const t=e.type;if(t==='file'){const n=e.files?e.files.length:0;"
+        "return 'Browse\u2026 '+(n===0?(e.multiple?'No files selected.':'No file selected.'):n===1?e.files[0].name:n+' files selected.')}"
+        "if(t==='submit'||t==='reset')return e.value||(t==='submit'?'Submit':'Reset');const f0={date:'yyyy-mm-dd',time:'--:--','datetime-local':'yyyy-mm-dd --:--',month:'yyyy-mm',week:'yyyy-Www'};"
+        "return e.value||f0[t]||''};"
+        "let t=0;const f=()=>{t=0;for(const e of document.querySelectorAll(q)){const a=e.getAttribute('aria-label');"
+        "if(a!==null&&!a.startsWith(M))continue;const v=text(e);if(!v)continue;if(a!==M+v)e.setAttribute('aria-label',M+v);"
+        "if(!e.hasAttribute('role'))e.setAttribute('role','button')}};"
+        "f();addEventListener('change',f,true);addEventListener('input',f,true);"
+        "new MutationObserver(()=>{if(!t)t=setTimeout(f,500)})"
+        ".observe(document.documentElement,{childList:true,subtree:true})})()"_string);
 }
 
 void TetronView::did_visit_page(URL::URL const& url, Optional<String> const& title, WebView::HistoryVisitTransition transition)
@@ -563,6 +588,9 @@ static u32 parse_color(String const& text, u32 fallback)
     return (color->red() << 16) | (color->green() << 8) | color->blue();
 }
 
+// The start of a control's label set by apply_placeholder_names(): U+2063.
+static constexpr StringView control_mark = "\xe2\x81\xa3"sv;
+
 // A tree node id and its depth, for the walk in send_text().
 struct pair_t {
     i64 id;
@@ -606,12 +634,16 @@ void TetronView::send_text()
             if (!n)
                 continue;
             order.set(id, order.size());
+            if (getenv("TETRON_DEBUG_NODES"))
+                warnln("debug-node: role {} name '{}' value '{}' children {} editable {} bounds {}", n->role, n->name, n->value, n->child_ids.size(), n->is_editable, n->bounds);
             // An empty editable field with no content of its own shows its
             // name, dimmed, where a browser shows the placeholder: the tree
             // has no placeholder, but the name falls back to it.
             if (n->is_editable && getenv("TETRON_DEBUG_FIELDS"))
                 warnln("debug-field: role {} name '{}' value '{}' children {} bounds {}", n->role, n->name, n->value, n->child_ids.size(), n->bounds);
             bool shows_name = n->is_editable && n->value.is_empty() && n->child_ids.is_empty() && !n->name.is_empty();
+            // A control labelled by apply_placeholder_names() (marked name).
+            shows_name |= n->child_ids.is_empty() && n->name.bytes_as_string_view().starts_with(control_mark);
             if ((!n->value.is_empty() || shows_name) && n->role != "text leaf"sv && !n->bounds.is_empty())
                 fields.append(id);
             // A full-width band (a header, an app shell whose content flows
@@ -789,9 +821,11 @@ void TetronView::send_text()
         int height = static_cast<int>(node->bounds.height() * ratio);
         if (width < 4 * cw || height < ch_px)
             continue;
-        bool placeholder = node->value.is_empty();
-        auto shown = placeholder ? node->name : node->value;
-        auto lines = shown.bytes_as_string_view().split_view('\n', SplitBehavior::KeepEmpty);
+        auto name = node->name.bytes_as_string_view();
+        bool control = name.starts_with(control_mark);
+        bool placeholder = node->value.is_empty() && !control;
+        auto shown = control ? name.substring_view(control_mark.length()) : placeholder ? name : node->value.bytes_as_string_view();
+        auto lines = shown.split_view('\n', SplitBehavior::KeepEmpty);
         if (placeholder && lines.size() > 1)
             lines.resize(1);
         int max_rows = max(1, height / ch_px);
@@ -804,10 +838,19 @@ void TetronView::send_text()
             Vector<u32> code_points;
             for (auto cp : Utf8View { lines[r] })
                 code_points.append(cp == '\t' || cp == '\r' ? ' ' : cp);
-            size_t skip = code_points.size() > static_cast<size_t>(max_cols) ? code_points.size() - max_cols : 0;
+            // A control's label: its start, centred as a button's label is;
+            // a field's value: its end, where the caret usually is.
+            size_t skip = 0;
+            int x0 = left + cw;
+            if (control) {
+                code_points.resize(min(code_points.size(), static_cast<size_t>(max(1, width / cw - 1))));
+                x0 = left + max(cw / 2, (width - static_cast<int>(code_points.size()) * cw) / 2);
+            } else if (code_points.size() > static_cast<size_t>(max_cols)) {
+                skip = code_points.size() - max_cols;
+            }
             for (size_t i = skip; i < code_points.size(); ++i) {
                 tetron_text_char ch {};
-                ch.x = left + cw + static_cast<int>(i - skip) * cw;
+                ch.x = x0 + static_cast<int>(i - skip) * cw;
                 ch.y = first_y + r * ch_px;
                 ch.height = ch_px;
                 ch.fg = 0x000000;
