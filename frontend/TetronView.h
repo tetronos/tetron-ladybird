@@ -127,6 +127,11 @@ private:
     bool m_screenshot_pending { false };
     // The dialog the page waits on (tetron_dialog_kind), until the UI answers.
     Optional<u32> m_dialog;
+    // The image the last context menu was opened on and its type, so "Save
+    // image" can name the file when the URL has no name or extension.
+    ByteString m_menu_image_url;
+    Optional<String> m_menu_image_mime_type;
+    void save_to_downloads(URL::URL const&);
 };
 
 }
