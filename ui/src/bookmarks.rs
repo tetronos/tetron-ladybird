@@ -271,7 +271,9 @@ impl Bookmarks {
              h2 {{ font-size: 1em; color: #555; margin: 1.5em 0 0.5em 0; }}\n\
              ul {{ list-style: none; padding: 0; margin: 0; columns: 2; }} li {{ margin: 0.2em 0; }}\n\
              a {{ color: #1a55c4; text-decoration: none; }} .empty {{ color: #777; }}\n\
+             nav {{ margin: 0 0 1em 0; }} nav a {{ margin-right: 1.5em; }}\n\
              </style></head><body>\n\
+             <nav><a href=\"about:settings\">Settings</a> <a href=\"about:history\">History</a> <a href=\"https://tetronos.github.io/\">tetronos</a></nav>\n\
              <form action=\"https://duckduckgo.com/\"><input name=\"q\" placeholder=\"Search DuckDuckGo\" autofocus> <button type=\"submit\">Search</button></form>\n\
              {body}</body></html>\n"
         )
@@ -355,6 +357,14 @@ mod tests {
     fn start_page_lists_folders() {
         let page = Bookmarks::parse(FIREFOX).start_page();
         assert!(page.contains("<h2>News</h2>") && page.contains("href=\"https://lwn.net/\""));
+    }
+
+    #[test]
+    fn start_page_links_settings_history_and_tetronos() {
+        let page = Bookmarks::default().start_page();
+        for href in ["about:settings", "about:history", "https://tetronos.github.io/"] {
+            assert!(page.contains(&format!("<a href=\"{href}\">")), "{href}");
+        }
     }
 
     #[test]
