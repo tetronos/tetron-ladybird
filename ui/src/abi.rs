@@ -84,6 +84,8 @@ enum Event {
     Select(u32, i32, i32, Vec<crate::menu::SelectItem>),
     /// The page source for the pager: tab, text.
     Source(u32, String),
+    /// The chosen search engine: name and query URL, or None.
+    SearchEngine(Option<(String, String)>),
     /// Address field suggestions: query id, rows.
     Suggestions(u32, Vec<crate::suggest::Suggestion>),
     Stop,
@@ -352,6 +354,7 @@ pub extern "C" fn tetron_ui_start(terminal_fd: c_int, wake_fd: c_int, argc: c_in
                     Event::Select(tab, x, y, items) => app.select(tab, x, y, items),
                     Event::Source(tab, text) => app.source(tab, text),
                     Event::Suggestions(query, rows) => app.suggestions(query, rows),
+                    Event::SearchEngine(engine) => app.set_search_engine(engine),
                     Event::Stop => stop = true,
                 }
             }
@@ -536,6 +539,13 @@ pub extern "C" fn tetron_ui_hovered_link(ptr: *mut TetronUi, _tab: u32, url: *co
 pub extern "C" fn tetron_ui_notice(ptr: *mut TetronUi, text: *const c_char) {
     let Some(ui) = ui(ptr) else { return };
     send(ui, Event::Notice(str_arg(text).unwrap_or_default()));
+}
+
+#[no_mangle]
+pub extern "C" fn tetron_ui_search_engine(ptr: *mut TetronUi, name: *const c_char, query_url: *const c_char) {
+    let Some(ui) = ui(ptr) else { return };
+    let engine = str_arg(name).zip(str_arg(query_url)).filter(|(_, url)| url.contains("%s"));
+    send(ui, Event::SearchEngine(engine));
 }
 
 #[repr(C)]

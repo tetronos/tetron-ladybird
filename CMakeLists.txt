@@ -57,6 +57,7 @@ add_executable(tetron-ladybird
     frontend/Browser.cpp
     frontend/History.cpp
     frontend/Suggest.cpp
+    frontend/SearchEngine.cpp
     frontend/TetronView.cpp
 )
 # Headers straight from Ladybird's source and build trees, as its own targets
