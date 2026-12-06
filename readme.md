@@ -29,6 +29,8 @@ tetron-ladybird
 
 The tree also runs unpacked from any folder (`tetron-ladybird/bin/tetron-ladybird`), and the command works through a symlink from any other PATH folder, such as `~/bin`. The program is signed ad hoc, not notarized. A file downloaded with a web browser is quarantined and macOS refuses to open it; clear that once with `xattr -dr com.apple.quarantine tetron-ladybird`. curl does not quarantine. Use a terminal with Kitty graphics (Ghostty, kitty, WezTerm) for pictures as pixels; Terminal.app shows them as cells. Play in video player is not available on macOS (it needs tetron-wm).
 
+Terminal on macOS: [Ghostty](https://ghostty.org/) is recommended. It shows pictures and video as real pixels (Kitty graphics) and keeps up with them. iTerm2 shows them too but scrolls and plays video more slowly; Terminal.app runs at normal speed with pictures as cells.
+
 ## Use
 
 ```sh
