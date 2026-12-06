@@ -13,6 +13,7 @@ pub mod input;
 pub mod menu;
 pub mod output;
 pub mod pager;
+pub mod profile;
 pub mod screen;
 pub mod suggest;
 pub mod term;

@@ -310,12 +310,12 @@ pub fn search_form(name: &str, url: &str) -> Option<String> {
 }
 
 /// Where the start page is written: `$XDG_CACHE_HOME/tetron-ladybird/start.html`.
-pub fn start_page_path() -> Option<PathBuf> {
+pub fn start_page_path(name: &str) -> Option<PathBuf> {
     let cache = match std::env::var_os("XDG_CACHE_HOME") {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
         _ => PathBuf::from(std::env::var_os("HOME")?).join(".cache"),
     };
-    Some(cache.join("tetron-ladybird").join("start.html"))
+    Some(cache.join("tetron-ladybird").join(name))
 }
 
 #[cfg(test)]

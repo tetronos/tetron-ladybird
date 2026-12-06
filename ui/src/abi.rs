@@ -19,6 +19,7 @@ use crate::app::{App, Msg};
 use crate::input::{Input, Parser};
 use crate::gfx::Color;
 use crate::screen::{Frame, Screen, TextChar};
+use crate::profile::{self, Profile};
 use crate::term::{Graphics, Term};
 use crate::utils::log;
 
@@ -109,6 +110,10 @@ pub struct TetronUi {
     images: bool,
     /// Text of the message last returned by tetron_ui_poll, kept alive until the next poll.
     last_text: Option<CString>,
+    /// The engine's profile name, None for private mode (see profile.rs).
+    engine_profile: Option<CString>,
+    /// Held while running: tells a second window on the same profile.
+    _profile_lock: Option<std::fs::File>,
 }
 
 fn str_arg(s: *const c_char) -> Option<String> {
@@ -123,29 +128,43 @@ fn option<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.iter().find_map(|a| a.strip_prefix(name).and_then(|rest| rest.strip_prefix('=')))
 }
 
-/// The first argument that is not an option is the URL to open; none means
-/// the start page (or a blank page without one) with the URL editor open.
+/// The first argument that is not an option (nor an option's value) is the
+/// URL to open; none means the start page (or a blank page without one).
 fn start_url(args: &[String], start_page: Option<&std::path::Path>) -> String {
+    let mut skip = false;
     args.iter()
         .skip(1)
-        .find(|a| !a.starts_with('-'))
+        .find(|a| {
+            let value = std::mem::replace(&mut skip, profile::VALUE_OPTIONS.contains(&a.as_str()));
+            !value && !a.starts_with('-')
+        })
         .cloned()
         .unwrap_or_else(|| start_page.map_or("about:blank".to_owned(), |p| format!("file://{}", p.display())))
 }
 
-/// The bookmarks: the user's file, or on the first run a new one with
-/// tetron-browser's bookmarks imported.
-fn load_bookmarks() -> crate::bookmarks::Bookmarks {
-    use crate::bookmarks::{default_path, tetron_browser_path, Bookmarks};
-    let path = default_path();
+fn profile_of(args: &[String]) -> Result<Profile, String> {
+    Profile::from_args(args, std::env::var("TETRON_LADYBIRD_PROFILE").ok())
+}
+
+/// The profile's bookmarks: its file, or on the default profile's first run
+/// a new one with tetron-browser's bookmarks imported. A new named profile
+/// starts empty.
+fn load_bookmarks(profile: &Profile) -> crate::bookmarks::Bookmarks {
+    use crate::bookmarks::{tetron_browser_path, Bookmarks};
+    let path = profile.bookmarks_path();
     if let Some(b) = path.as_ref().and_then(|p| Bookmarks::load(p).ok()) {
         return b;
     }
     let mut b = Bookmarks::default();
-    if let Some(old) = tetron_browser_path().and_then(|p| Bookmarks::load(&p).ok()) {
-        b.merge(old);
+    if *profile == Profile::Default {
+        if let Some(old) = tetron_browser_path().and_then(|p| Bookmarks::load(&p).ok()) {
+            b.merge(old);
+        }
     }
-    if let Some(p) = &path {
+    if let Some(p) = path.as_ref().filter(|_| profile.saves_bookmarks()) {
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
         if let Err(error) = b.save(p) {
             log::error!("cannot write {}: {error}", p.display());
         }
@@ -153,11 +172,26 @@ fn load_bookmarks() -> crate::bookmarks::Bookmarks {
     b
 }
 
+/// A lock on the profile while this window runs: the open lock file (kept
+/// until exit) and whether another window holds the profile already. Both
+/// windows still run; settings saved last win.
+fn lock_profile(profile: &Profile) -> (Option<std::fs::File>, bool) {
+    use std::os::fd::AsRawFd;
+    let Some(name) = profile.engine_name() else { return (None, false) };
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    use std::os::unix::fs::OpenOptionsExt;
+    let Ok(file) = std::fs::OpenOptions::new().create(true).write(true).truncate(false).mode(0o600).open(dir.join(format!("{name}.lock"))) else {
+        return (None, false);
+    };
+    let shared = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0;
+    (Some(file), shared)
+}
+
 /// Options that do their work and exit, before any terminal or engine setup.
 /// Returns the exit status, or -1 to start the browser.
 #[no_mangle]
 pub extern "C" fn tetron_ui_cli(argc: c_int, argv: *const *const c_char) -> c_int {
-    use crate::bookmarks::{default_path, Bookmarks};
+    use crate::bookmarks::Bookmarks;
     let args: Vec<String> = (0..argc as isize).filter_map(|i| str_arg(unsafe { *argv.offset(i) })).collect();
     let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
     // --version: also the package smoke test, since it loads every library
@@ -172,8 +206,12 @@ pub extern "C" fn tetron_ui_cli(argc: c_int, argv: *const *const c_char) -> c_in
              A web browser for the terminal, built on the Ladybird engine.\n\n\
              Options:\n  \
              --no-cell-fonts            keep the pages' own fonts (text then fits the cells less well)\n  \
-             --images=auto|kitty|cells  page pictures and video as real pixels (Kitty graphics: VTium,\n  \
+             --images=auto|kitty|cells  page pictures and video as real pixels (Kitty graphics: VTium,\n                             \
                                         kitty, Ghostty, WezTerm) or as cells; auto asks the terminal\n  \
+             --profile NAME             cookies, history, settings and bookmarks of their own\n                             \
+                                        (also $TETRON_LADYBIRD_PROFILE); default: default\n  \
+             --private                  keep nothing after this window closes\n  \
+             --list-profiles            print the profiles made so far\n  \
              --import-bookmarks FILE    add the bookmarks of a bookmarks.html (any browser's export)\n  \
              --export-bookmarks FILE    write the bookmarks as bookmarks.html\n  \
              -V, --version              print the version\n  \
@@ -186,7 +224,24 @@ pub extern "C" fn tetron_ui_cli(argc: c_int, argv: *const *const c_char) -> c_in
         );
         return 0;
     }
-    let Some(path) = default_path() else {
+    let profile = match profile_of(&args) {
+        Ok(profile) => profile,
+        Err(e) => {
+            eprintln!("tetron-ladybird: {e}");
+            return 2;
+        }
+    };
+    if args.iter().any(|a| a == "--list-profiles") {
+        for name in profile::list() {
+            println!("{name}");
+        }
+        return 0;
+    }
+    if !profile.saves_bookmarks() && value("--import-bookmarks").is_some() {
+        eprintln!("tetron-ladybird: --private keeps no bookmarks to import into");
+        return 2;
+    }
+    let Some(path) = profile.bookmarks_path() else {
         if value("--import-bookmarks").is_some() || value("--export-bookmarks").is_some() {
             eprintln!("no config directory ($XDG_CONFIG_HOME or $HOME)");
             return 1;
@@ -194,7 +249,7 @@ pub extern "C" fn tetron_ui_cli(argc: c_int, argv: *const *const c_char) -> c_in
         return -1;
     };
     if let Some(file) = value("--import-bookmarks") {
-        let mut b = load_bookmarks();
+        let mut b = load_bookmarks(&profile);
         match Bookmarks::load(std::path::Path::new(&file)) {
             Ok(other) => b.merge(other),
             Err(e) => {
@@ -214,7 +269,7 @@ pub extern "C" fn tetron_ui_cli(argc: c_int, argv: *const *const c_char) -> c_in
         };
     }
     if let Some(file) = value("--export-bookmarks") {
-        return match load_bookmarks().save(std::path::Path::new(&file)) {
+        return match load_bookmarks(&profile).save(std::path::Path::new(&file)) {
             Ok(()) => {
                 println!("bookmarks written to {file}");
                 0
@@ -231,7 +286,9 @@ pub extern "C" fn tetron_ui_cli(argc: c_int, argv: *const *const c_char) -> c_in
 #[no_mangle]
 pub extern "C" fn tetron_ui_start(terminal_fd: c_int, wake_fd: c_int, argc: c_int, argv: *const *const c_char) -> *mut TetronUi {
     let args: Vec<String> = (0..argc as isize).filter_map(|i| str_arg(unsafe { *argv.offset(i) })).collect();
-    let start_page = crate::bookmarks::start_page_path();
+    // tetron_ui_cli checked the profile already.
+    let profile = profile_of(&args).unwrap_or(Profile::Default);
+    let start_page = crate::bookmarks::start_page_path(&profile.start_page_name());
     let url = start_url(&args, start_page.as_deref());
 
     let term = match Term::open(terminal_fd) {
@@ -265,7 +322,14 @@ pub extern "C" fn tetron_ui_start(terminal_fd: c_int, wake_fd: c_int, argc: c_in
     let mut app = App::new(term.size(), &url);
     app.set_graphics(graphics, max_scale, available || graphics == Graphics::Kitty);
     app.set_images_choice_path(crate::term::images_choice_path());
-    app.set_bookmarks(load_bookmarks(), crate::bookmarks::default_path(), start_page);
+    let bookmarks_path = profile.bookmarks_path().filter(|_| profile.saves_bookmarks());
+    app.set_bookmarks(load_bookmarks(&profile), bookmarks_path, start_page);
+    app.set_profile(profile.label(), !profile.saves_bookmarks());
+    let (profile_lock, shared) = lock_profile(&profile);
+    if shared {
+        let name = profile.label().unwrap_or_else(|| "default".into());
+        app.set_notice(format!("profile {name} is also open in another tetron-ladybird; settings saved last win"));
+    }
     let shared =
         Arc::new(Shared { outbox: Mutex::new(Vec::new()), viewport: Mutex::new(app.viewport()), cell_px: Mutex::new(app.cell_px()) });
     let mut screen = screen;
@@ -401,6 +465,8 @@ pub extern "C" fn tetron_ui_start(terminal_fd: c_int, wake_fd: c_int, argc: c_in
         cell_fonts: !args.iter().any(|a| a == "--no-cell-fonts"),
         images: graphics == Graphics::Kitty,
         last_text: None,
+        engine_profile: profile.engine_name().and_then(|n| CString::new(n).ok()),
+        _profile_lock: profile_lock,
     }))
 }
 
@@ -487,6 +553,12 @@ pub extern "C" fn tetron_ui_page_media(ptr: *mut TetronUi, tab: u32, rects: *con
 #[no_mangle]
 pub extern "C" fn tetron_ui_cell_fonts(ptr: *mut TetronUi) -> bool {
     ui(ptr).map_or(true, |ui| ui.cell_fonts)
+}
+
+/// The engine's named profile, or NULL for its temporary one (--private).
+#[no_mangle]
+pub extern "C" fn tetron_ui_engine_profile(ptr: *mut TetronUi) -> *const c_char {
+    ui(ptr).and_then(|ui| ui.engine_profile.as_ref()).map_or(std::ptr::null(), |n| n.as_ptr())
 }
 
 #[no_mangle]
