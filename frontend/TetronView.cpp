@@ -24,6 +24,8 @@
 #include <LibWebView/ExternalURLHandler.h>
 #include <LibWebView/URL.h>
 
+#include <math.h>
+
 #include "Browser.h"
 #include "History.h"
 #include "TetronView.h"
@@ -642,6 +644,20 @@ static u32 parse_color(String const& text, u32 fallback)
     return (color->red() << 16) | (color->green() << 8) | color->blue();
 }
 
+// WCAG contrast ratio of two 0xRRGGBB colors: 1 (same) to 21 (black on white).
+static double contrast_ratio(u32 a, u32 b)
+{
+    auto luminance = [](u32 rgb) {
+        auto channel = [](u32 c) {
+            double v = c / 255.0;
+            return v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4);
+        };
+        return 0.2126 * channel((rgb >> 16) & 0xff) + 0.7152 * channel((rgb >> 8) & 0xff) + 0.0722 * channel(rgb & 0xff);
+    };
+    auto la = luminance(a), lb = luminance(b);
+    return (max(la, lb) + 0.05) / (min(la, lb) + 0.05);
+}
+
 // The start of a control's label set by apply_placeholder_names(): U+2063.
 static constexpr StringView control_mark = "\xe2\x81\xa3"sv;
 
@@ -756,12 +772,17 @@ void TetronView::send_text()
             for (auto const* n = m_tree.node(node->parent_id); n; n = m_tree.node(n->parent_id))
                 chain.appendff("{}{} ", n->role, n->bounds);
             auto offsets = node->character_offsets;
-            warnln("debug-text: '{}' bounds {} first {} last {} breaks {} | {}", node->name, node->bounds, offsets.first(), offsets.last(), node->line_break_character_offsets, chain.string_view());
+            warnln("debug-text: '{}' color '{}' background '{}' bounds {} first {} last {} breaks {} | {}", node->name, node->color, node->background_color, node->bounds, offsets.first(), offsets.last(), node->line_break_character_offsets, chain.string_view());
         }
         // Style: color and background come with the text leaf. A link is an
         // ancestor with role "link".
         u32 fg = parse_color(node->color, 0x000000);
         u32 bg = parse_color(node->background_color, TETRON_NO_BG);
+        // The tree gives a translucent background without its alpha (a faint
+        // rgba(0, 0, 0, 0.09) highlight comes as #000000): text that would be
+        // unreadable on the color given takes the page's own pixels instead.
+        if (bg != TETRON_NO_BG && contrast_ratio(fg, bg) < 1.5)
+            bg = TETRON_NO_BG;
         u32 flags = 0;
         if (node->font_weight.to_number<int>().value_or(400) >= 600)
             flags |= TETRON_TEXT_BOLD;
