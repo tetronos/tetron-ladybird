@@ -32,6 +32,7 @@
 
 #include "Browser.h"
 #include "History.h"
+#include "SearchEngine.h"
 #include "Suggest.h"
 #include "TetronApplication.h"
 #include "TetronView.h"
@@ -188,6 +189,7 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
         tetron_ui_notice(ui, ByteString::formatted("Cookies, history and settings copied from Ladybird's {} profile to tetron-ladybird's own (the old one is unchanged)", WebView::DEFAULT_PROFILE_NAME).characters());
     Tetron::History::start();
     Tetron::Suggest::start(ui);
+    Tetron::SearchEngine::start(ui);
 
     auto theme_path = LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv);
     auto theme = TRY(Gfx::load_system_theme(theme_path.string()));

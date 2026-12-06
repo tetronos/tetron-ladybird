@@ -260,6 +260,8 @@ pub struct App {
     notice: Option<(String, Instant)>,
     /// Page source for the pager (see `source`).
     pager: Option<String>,
+    /// The search engine for the start page (see `set_search_engine`).
+    search_engine: Option<(String, String)>,
     /// Hit areas from the last render: row, columns start..end.
     buttons: Vec<(u32, u32, u32, Button)>,
     outbox: Vec<Msg>,
@@ -306,6 +308,8 @@ impl App {
             find: None,
             notice: None,
             pager: None,
+            // The engine's default (see main.cpp) until it says otherwise.
+            search_engine: Some(("DuckDuckGo".into(), "https://duckduckgo.com/?q=%s".into())),
             buttons: Vec::new(),
             outbox: Vec::new(),
             menu: None,
@@ -400,12 +404,22 @@ impl App {
         self.write_start_page();
     }
 
+    /// The search engine chosen in about:settings (name, query URL with %s),
+    /// or None: the start page's search form follows it.
+    pub fn set_search_engine(&mut self, engine: Option<(String, String)>) {
+        if self.search_engine != engine {
+            self.search_engine = engine;
+            self.write_start_page();
+        }
+    }
+
     fn write_start_page(&self) {
         if let Some(page) = &self.start_page_path {
             if let Some(dir) = page.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
-            let _ = std::fs::write(page, self.bookmarks.start_page());
+            let search = self.search_engine.as_ref().map(|(name, url)| (name.as_str(), url.as_str()));
+            let _ = std::fs::write(page, self.bookmarks.start_page(search));
         }
     }
 

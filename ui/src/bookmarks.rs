@@ -235,9 +235,10 @@ impl Bookmarks {
         self.items.extend(new);
     }
 
-    /// The start page: a search box and the bookmarks by folder, styled to
-    /// read well in a terminal (light, as tetron-wm's Start Page).
-    pub fn start_page(&self) -> String {
+    /// The start page: a search box for `search` (the engine's name and its
+    /// query URL with %s, see `search_form`) and the bookmarks by folder,
+    /// styled to read well in a terminal (light, as tetron-wm's Start Page).
+    pub fn start_page(&self, search: Option<(&str, &str)>) -> String {
         fn list(items: &[Item], out: &mut String) {
             let links: Vec<&Item> = items.iter().filter(|i| matches!(i, Item::Link { .. })).collect();
             if !links.is_empty() {
@@ -263,6 +264,9 @@ impl Bookmarks {
         } else {
             list(&self.items, &mut body);
         }
+        let form = search.and_then(|(name, url)| search_form(name, url)).unwrap_or_else(|| {
+            "<p class=\"empty\">No search engine: choose one in <a href=\"about:settings\">about:settings</a> (Search).</p>".into()
+        });
         format!(
             "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>Start</title><style>\n\
              body {{ background: #fff; color: #222; margin: 2em 4em; }}\n\
@@ -272,10 +276,37 @@ impl Bookmarks {
              ul {{ list-style: none; padding: 0; margin: 0; columns: 2; }} li {{ margin: 0.2em 0; }}\n\
              a {{ color: #1a55c4; text-decoration: none; }} .empty {{ color: #777; }}\n\
              </style></head><body>\n\
-             <form action=\"https://duckduckgo.com/\"><input name=\"q\" placeholder=\"Search DuckDuckGo\" autofocus> <button type=\"submit\">Search</button></form>\n\
+             {form}\n\
              {body}</body></html>\n"
         )
     }
+}
+
+/// A GET form for a search engine's query URL, such as
+/// `https://www.qwant.com/?q=%s&t=web`: the part before `?` is the action,
+/// the parameter whose value is `%s` the search field, the others hidden
+/// fields. None when %s is not a whole parameter value.
+pub fn search_form(name: &str, url: &str) -> Option<String> {
+    let (action, query) = url.split_once('?')?;
+    let mut field = None;
+    let mut hidden = String::new();
+    for pair in query.split('&') {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if value == "%s" {
+            field = Some(key);
+        } else if !value.contains("%s") {
+            hidden.push_str(&format!("<input type=\"hidden\" name=\"{}\" value=\"{}\">", escape(key), escape(value)));
+        } else {
+            return None;
+        }
+    }
+    let field = field?;
+    Some(format!(
+        "<form action=\"{}\"><input name=\"{}\" placeholder=\"Search {}\" autofocus> <button type=\"submit\">Search</button>{hidden}</form>",
+        escape(action),
+        escape(field),
+        escape(name)
+    ))
 }
 
 /// Where the start page is written: `$XDG_CACHE_HOME/tetron-ladybird/start.html`.
@@ -353,13 +384,24 @@ mod tests {
 
     #[test]
     fn start_page_lists_folders() {
-        let page = Bookmarks::parse(FIREFOX).start_page();
+        let page = Bookmarks::parse(FIREFOX).start_page(None);
         assert!(page.contains("<h2>News</h2>") && page.contains("href=\"https://lwn.net/\""));
     }
 
     #[test]
     fn start_page_search_has_a_button() {
-        let page = Bookmarks::default().start_page();
-        assert!(page.contains("<button type=\"submit\">Search</button></form>"));
+        let page = Bookmarks::default().start_page(Some(("DuckDuckGo", "https://duckduckgo.com/?q=%s")));
+        assert!(page.contains("<form action=\"https://duckduckgo.com/\"><input name=\"q\" placeholder=\"Search DuckDuckGo\" autofocus> <button type=\"submit\">Search</button></form>"));
+        assert!(Bookmarks::default().start_page(None).contains("about:settings"));
+    }
+
+    #[test]
+    fn search_forms_from_query_urls() {
+        let qwant = search_form("Qwant", "https://www.qwant.com/?q=%s&t=web").unwrap();
+        assert!(qwant.contains("action=\"https://www.qwant.com/\"") && qwant.contains("name=\"q\""));
+        assert!(qwant.contains("<input type=\"hidden\" name=\"t\" value=\"web\">"));
+        assert!(search_form("Yandex", "https://yandex.com/search/?text=%s").unwrap().contains("name=\"text\""));
+        assert_eq!(search_form("Odd", "https://example.com/search/%s"), None);
+        assert_eq!(search_form("Odd", "https://example.com/?q=x%s"), None);
     }
 }
