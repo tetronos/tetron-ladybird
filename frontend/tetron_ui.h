@@ -306,6 +306,15 @@ typedef struct {
  * come more than once per query, each list replacing the last. */
 void tetron_ui_suggestions(tetron_ui*, uint32_t query, tetron_suggestion const* items, uint32_t count);
 
+/* The engine profile the user chose (--profile, $TETRON_LADYBIRD_PROFILE):
+ * a Ladybird profile name, or NULL for a temporary one (--private). Valid
+ * for the life of the UI. */
+char const* tetron_ui_engine_profile(tetron_ui*);
+
+/* The search engine chosen in about:settings: its name and query URL with
+ * %s for the words, or NULLs for none. Sent at start and on each change. */
+void tetron_ui_search_engine(tetron_ui*, char const* name, char const* query_url);
+
 /* The page source (TETRON_MSG_SOURCE), or NULL when there is none. */
 void tetron_ui_source(tetron_ui*, uint32_t tab, char const* text);
 

@@ -14,10 +14,14 @@
 
 #include <AK/LexicalPath.h>
 #include <LibCore/EventLoop.h>
+#include <LibCore/File.h>
 #include <LibCore/Notifier.h>
+#include <LibCore/StandardPaths.h>
 #include <LibCore/System.h>
+#include <LibFileSystem/FileSystem.h>
 #include <LibGfx/SystemTheme.h>
 #include <LibMain/Main.h>
+#include <LibWebView/Profile.h>
 #include <LibWebView/URL.h>
 #include <LibWebView/Utilities.h>
 
@@ -28,6 +32,7 @@
 
 #include "Browser.h"
 #include "History.h"
+#include "SearchEngine.h"
 #include "Suggest.h"
 #include "TetronApplication.h"
 #include "TetronView.h"
@@ -84,6 +89,62 @@ static ErrorOr<ByteString> log_path()
     return ByteString::formatted("{}/log", dir);
 }
 
+// The engine's profile (settings, cookies, history, cache) is tetron-ladybird's
+// own, under Ladybird/Profiles/tetron-ladybird in the config, data and cache
+// directories, so a desktop Ladybird on the same account never shares it.
+// --profile NAME uses tetron-ladybird-NAME, --private a temporary profile
+// (the UI decides, see ui/src/profile.rs).
+static constexpr auto engine_profile = "tetron-ladybird"sv;
+
+static ByteString profile_dir(ByteString const& root, StringView name)
+{
+    return LexicalPath::join(root, "Ladybird"sv, "Profiles"sv, name).string();
+}
+
+// Up to 0.15.7 the engine used Ladybird's default profile. On the first start
+// with our own profile, its cookies, logins, history and settings are copied
+// (never moved: the old profile stays as it was). A file the new profile has
+// already is never overwritten. Returns what was copied, for a notice.
+static size_t copy_old_profile()
+{
+    struct Item {
+        ByteString root;
+        StringView name;
+    };
+    auto config = Core::StandardPaths::config_directory();
+    auto data = Core::StandardPaths::user_data_directory();
+    // The databases go with their write-ahead logs, or recent changes are lost.
+    Item const items[] = {
+        { data, "Ladybird.db"sv }, { data, "Ladybird.db-wal"sv }, { data, "Ladybird.db-shm"sv },
+        { data, "History.db"sv }, { data, "History.db-wal"sv }, { data, "History.db-shm"sv },
+        { config, "Settings.json"sv }, { config, "Permissions.json"sv },
+    };
+    // Only into a profile that has no cookie database yet: a first start.
+    if (FileSystem::exists(LexicalPath::join(profile_dir(data, engine_profile), "Ladybird.db"sv).string()))
+        return 0;
+    size_t copied = 0;
+    for (auto const& item : items) {
+        auto from = LexicalPath::join(profile_dir(item.root, WebView::DEFAULT_PROFILE_NAME), item.name).string();
+        auto to_dir = profile_dir(item.root, engine_profile);
+        auto to = LexicalPath::join(to_dir, item.name).string();
+        if (!FileSystem::exists(from) || FileSystem::exists(to))
+            continue;
+        auto result = [&]() -> ErrorOr<void> {
+            TRY(make_directory(to_dir));
+            auto bytes = TRY(TRY(Core::File::open(from, Core::File::OpenMode::Read))->read_until_eof());
+            auto file = TRY(Core::File::open(to, Core::File::OpenMode::Write | Core::File::OpenMode::MustBeNew, 0600));
+            return file->write_until_depleted(bytes);
+        }();
+        if (result.is_error()) {
+            warnln("tetron-ladybird: cannot copy {} to {}: {}", from, to, result.error());
+            continue;
+        }
+        warnln("tetron-ladybird: copied {} to {}", from, to);
+        ++copied;
+    }
+    return copied;
+}
+
 ErrorOr<int> ladybird_main(Main::Arguments arguments)
 {
     if (auto status = tetron_ui_cli(arguments.argc, arguments.argv); status >= 0)
@@ -116,14 +177,34 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
     // options we choose: the user's options belong to the UI.
     // --force-cpu-painting: the UI samples page pixels, so frames must be in
     // CPU memory, and a page of 2 x 4 pixels per cell is cheap to paint there.
+    // --profile NAME or --temporary-profile: see engine_profile.
+    auto const* profile = tetron_ui_engine_profile(ui);
+    auto profile_name = ByteString { profile ? profile : "" };
+    size_t copied = profile_name == engine_profile ? copy_old_profile() : 0;
     char force_cpu[] = "--force-cpu-painting";
-    char* engine_argv[] = { arguments.argv[0], force_cpu, nullptr };
-    StringView engine_strings[] = { arguments.strings[0], "--force-cpu-painting"sv };
-    Main::Arguments engine_arguments { .argc = 2, .argv = engine_argv, .strings = { engine_strings, 2 } };
+    char profile_option[] = "--profile";
+    char temporary_option[] = "--temporary-profile";
+    Vector<char*> engine_argv { arguments.argv[0], force_cpu };
+    Vector<StringView> engine_strings { arguments.strings[0], "--force-cpu-painting"sv };
+    if (profile) {
+        engine_argv.append(profile_option);
+        engine_argv.append(const_cast<char*>(profile_name.characters()));
+        engine_strings.append("--profile"sv);
+        engine_strings.append(profile_name.view());
+    } else {
+        engine_argv.append(temporary_option);
+        engine_strings.append("--temporary-profile"sv);
+    }
+    auto engine_argc = static_cast<int>(engine_argv.size());
+    engine_argv.append(nullptr);
+    Main::Arguments engine_arguments { .argc = engine_argc, .argv = engine_argv.data(), .strings = engine_strings.span() };
     auto app = TRY(Tetron::TetronApplication::create(engine_arguments));
     app->set_ui(ui);
+    if (copied > 0)
+        tetron_ui_notice(ui, ByteString::formatted("Cookies, history and settings copied from Ladybird's {} profile to tetron-ladybird's own (the old one is unchanged)", WebView::DEFAULT_PROFILE_NAME).characters());
     Tetron::History::start();
     Tetron::Suggest::start(ui);
+    Tetron::SearchEngine::start(ui);
 
     auto theme_path = LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv);
     auto theme = TRY(Gfx::load_system_theme(theme_path.string()));

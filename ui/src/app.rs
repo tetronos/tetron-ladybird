@@ -96,6 +96,9 @@ const SELECTION_FG: Color = Color::new(255, 255, 255);
 /// Tab strip: the active tab grey with dark text, the others light with
 /// muted text, so the current tab stands out at a glance.
 const TABS_BG: Color = Color::new(210, 210, 210);
+const PROFILE_BG: Color = Color::new(190, 210, 240);
+const PRIVATE_BG: Color = Color::new(90, 40, 130);
+const PRIVATE_FG: Color = Color::new(255, 255, 255);
 const TAB_BG: Color = Color::new(232, 232, 232);
 const TAB_FG: Color = Color::new(90, 90, 90);
 const TAB_ACTIVE_BG: Color = Color::new(165, 165, 165);
@@ -260,6 +263,12 @@ pub struct App {
     notice: Option<(String, Instant)>,
     /// Page source for the pager (see `source`).
     pager: Option<String>,
+    /// The profile shown at the right of the tab strip, and whether it is
+    /// private (bookmarks are then not changed).
+    profile_label: Option<String>,
+    private: bool,
+    /// The search engine for the start page (see `set_search_engine`).
+    search_engine: Option<(String, String)>,
     /// Hit areas from the last render: row, columns start..end.
     buttons: Vec<(u32, u32, u32, Button)>,
     outbox: Vec<Msg>,
@@ -306,6 +315,10 @@ impl App {
             find: None,
             notice: None,
             pager: None,
+            profile_label: None,
+            private: false,
+            // The engine's default (see main.cpp) until it says otherwise.
+            search_engine: Some(("DuckDuckGo".into(), "https://duckduckgo.com/?q=%s".into())),
             buttons: Vec::new(),
             outbox: Vec::new(),
             menu: None,
@@ -400,17 +413,38 @@ impl App {
         self.write_start_page();
     }
 
+    /// The search engine chosen in about:settings (name, query URL with %s),
+    /// or None: the start page's search form follows it.
+    pub fn set_search_engine(&mut self, engine: Option<(String, String)>) {
+        if self.search_engine != engine {
+            self.search_engine = engine;
+            self.write_start_page();
+        }
+    }
+
     fn write_start_page(&self) {
         if let Some(page) = &self.start_page_path {
             if let Some(dir) = page.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
-            let _ = std::fs::write(page, self.bookmarks.start_page());
+            let search = self.search_engine.as_ref().map(|(name, url)| (name.as_str(), url.as_str()));
+            let _ = std::fs::write(page, self.bookmarks.start_page(search));
         }
+    }
+
+    /// The profile (profile.rs): its label for the tab strip, None for the
+    /// default one; private mode keeps the bookmarks as they are.
+    pub fn set_profile(&mut self, label: Option<String>, private: bool) {
+        self.profile_label = label;
+        self.private = private;
     }
 
     /// Bookmark the page, or remove its bookmark.
     fn toggle_bookmark(&mut self) {
+        if self.private {
+            self.set_notice("private window: bookmarks are not changed".into());
+            return;
+        }
         let page = self.page();
         let (url, title) = (page.url.clone(), page.title.clone());
         if url == "about:blank" || url == self.start_url {
@@ -1296,7 +1330,16 @@ impl App {
 
         // Tab strip: each tab its title and a ×, then +.
         screen.fill(&mut cells, 0, 0, cols, TABS_BG);
-        let room = cols.saturating_sub(4);
+        // The profile at the right end, so the user always knows which one
+        // this window has: private in its own color.
+        let mut label_width = 0;
+        if let Some(label) = &self.profile_label {
+            let text = format!(" {label} ");
+            label_width = (text.chars().count() as u32).min(cols / 3);
+            let (fg, bg) = if self.private { (PRIVATE_FG, PRIVATE_BG) } else { (TAB_ACTIVE_FG, PROFILE_BG) };
+            screen.draw_text(&mut cells, cols - label_width, 0, &text, fg, bg, label_width);
+        }
+        let room = cols.saturating_sub(4 + label_width);
         let tab_width = if self.tabs.is_empty() { 0 } else { (room / self.tabs.len() as u32).clamp(6, TAB_WIDTH) };
         let mut x = 0;
         for (id, page) in &self.tabs {
