@@ -267,11 +267,12 @@ impl Bookmarks {
             "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>Start</title><style>\n\
              body {{ background: #fff; color: #222; margin: 2em 4em; }}\n\
              form {{ margin: 0 0 2em 0; }} input {{ width: 60%; padding: 0.3em; }}\n\
+             button {{ background: #1a55c4; color: #fff; border: 0; padding: 0.3em 1em; }}\n\
              h2 {{ font-size: 1em; color: #555; margin: 1.5em 0 0.5em 0; }}\n\
              ul {{ list-style: none; padding: 0; margin: 0; columns: 2; }} li {{ margin: 0.2em 0; }}\n\
              a {{ color: #1a55c4; text-decoration: none; }} .empty {{ color: #777; }}\n\
              </style></head><body>\n\
-             <form action=\"https://duckduckgo.com/\"><input name=\"q\" placeholder=\"Search\" autofocus></form>\n\
+             <form action=\"https://duckduckgo.com/\"><input name=\"q\" placeholder=\"Search DuckDuckGo\" autofocus> <button type=\"submit\">Search</button></form>\n\
              {body}</body></html>\n"
         )
     }
@@ -354,5 +355,11 @@ mod tests {
     fn start_page_lists_folders() {
         let page = Bookmarks::parse(FIREFOX).start_page();
         assert!(page.contains("<h2>News</h2>") && page.contains("href=\"https://lwn.net/\""));
+    }
+
+    #[test]
+    fn start_page_search_has_a_button() {
+        let page = Bookmarks::default().start_page();
+        assert!(page.contains("<button type=\"submit\">Search</button></form>"));
     }
 }
