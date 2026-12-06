@@ -92,6 +92,8 @@ static ErrorOr<ByteString> log_path()
 // The engine's profile (settings, cookies, history, cache) is tetron-ladybird's
 // own, under Ladybird/Profiles/tetron-ladybird in the config, data and cache
 // directories, so a desktop Ladybird on the same account never shares it.
+// --profile NAME uses tetron-ladybird-NAME, --private a temporary profile
+// (the UI decides, see ui/src/profile.rs).
 static constexpr auto engine_profile = "tetron-ladybird"sv;
 
 static ByteString profile_dir(ByteString const& root, StringView name)
@@ -175,14 +177,27 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
     // options we choose: the user's options belong to the UI.
     // --force-cpu-painting: the UI samples page pixels, so frames must be in
     // CPU memory, and a page of 2 x 4 pixels per cell is cheap to paint there.
-    // --profile: our own engine profile (see engine_profile).
-    auto copied = copy_old_profile();
+    // --profile NAME or --temporary-profile: see engine_profile.
+    auto const* profile = tetron_ui_engine_profile(ui);
+    auto profile_name = ByteString { profile ? profile : "" };
+    size_t copied = profile_name == engine_profile ? copy_old_profile() : 0;
     char force_cpu[] = "--force-cpu-painting";
     char profile_option[] = "--profile";
-    auto profile_name = ByteString { engine_profile };
-    char* engine_argv[] = { arguments.argv[0], force_cpu, profile_option, const_cast<char*>(profile_name.characters()), nullptr };
-    StringView engine_strings[] = { arguments.strings[0], "--force-cpu-painting"sv, "--profile"sv, engine_profile };
-    Main::Arguments engine_arguments { .argc = 4, .argv = engine_argv, .strings = { engine_strings, 4 } };
+    char temporary_option[] = "--temporary-profile";
+    Vector<char*> engine_argv { arguments.argv[0], force_cpu };
+    Vector<StringView> engine_strings { arguments.strings[0], "--force-cpu-painting"sv };
+    if (profile) {
+        engine_argv.append(profile_option);
+        engine_argv.append(const_cast<char*>(profile_name.characters()));
+        engine_strings.append("--profile"sv);
+        engine_strings.append(profile_name.view());
+    } else {
+        engine_argv.append(temporary_option);
+        engine_strings.append("--temporary-profile"sv);
+    }
+    auto engine_argc = static_cast<int>(engine_argv.size());
+    engine_argv.append(nullptr);
+    Main::Arguments engine_arguments { .argc = engine_argc, .argv = engine_argv.data(), .strings = engine_strings.span() };
     auto app = TRY(Tetron::TetronApplication::create(engine_arguments));
     app->set_ui(ui);
     if (copied > 0)
