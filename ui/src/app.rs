@@ -720,6 +720,8 @@ impl App {
             Action::OpenBackgroundTab(url) => self.send(Msg { kind: kind::NEW_TAB, a: 1, text: Some(url), ..Default::default() }),
             Action::Copy(text) => {
                 self.terminal_output.push(menu::osc52(&text));
+                #[cfg(not(test))]
+                menu::desktop_clipboard(&text);
                 self.set_notice("copied".into());
             }
             Action::Download(url) => {

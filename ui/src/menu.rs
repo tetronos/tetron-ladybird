@@ -399,6 +399,42 @@ pub fn play_in_player(url: &str) -> Result<(), String> {
         .map_err(|e| format!("tetron-wm launch: {e}"))
 }
 
+/// Also put `text` on the desktop clipboard with wl-copy, xclip or xsel,
+/// for terminals that ignore OSC 52. Needs a display; the first tool that
+/// starts wins. The tool is left running (X11 selections live in the owner).
+pub fn desktop_clipboard(text: &str) {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+    let x11 = std::env::var_os("DISPLAY").is_some();
+    let mut tools: Vec<(&str, &[&str])> = Vec::new();
+    if wayland {
+        tools.push(("wl-copy", &[]));
+    }
+    if x11 {
+        tools.push(("xclip", &["-selection", "clipboard"]));
+        tools.push(("xsel", &["--clipboard", "--input"]));
+    }
+    for (tool, args) in tools {
+        let Ok(mut child) = Command::new(tool)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            continue;
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(text.as_bytes());
+        }
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        return;
+    }
+}
+
 /// Open `url` in the system's default application, detached.
 pub fn open_in_app(url: &str) -> Result<(), String> {
     use std::process::{Command, Stdio};
