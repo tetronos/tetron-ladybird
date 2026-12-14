@@ -158,6 +158,11 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
         // A page too busy to answer the media script does not hold frames back.
         m_media_in_flight = false;
         deliver_frame();
+        // A newer frame may have come meanwhile: it must not stay held until
+        // something else happens (a page that was loading stayed blank).
+        if (!m_tree_in_flight)
+            send_text();
+        request_text_for_frame();
     });
     on_find_in_page = [this](size_t current, Optional<size_t> const& total) {
         if (m_active)
