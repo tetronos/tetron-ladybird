@@ -487,39 +487,49 @@ void TetronView::deliver_when_ready()
 // throttled to one pass per half second. Remove once Ladybird does this.
 void TetronView::apply_placeholder_names()
 {
+    // What the tree lacks is handed to it as a control's accessible name,
+    // through aria-labelledby on a hidden element of ours: it wins over a
+    // <label>, which aria-label does not in Ladybird. A control the page names
+    // itself (aria-label, aria-labelledby) is left alone.
+    //
+    // - A field with a placeholder is named by it, so the empty field shows it.
+    // - Controls whose text the tree lacks: an input button (button, submit,
+    //   reset) has no text leaf; a file, date, time or color input is not in
+    //   the tree at all (role=button brings it in); a <select> has no text for
+    //   its choice.
+    // - Radio buttons, checkboxes and switches: a glyph for their state, as
+    //   their pixels are a blot at cell size. Only for one that is seen:
+    //   itself, or (made transparent) as the empty drawing beside it. A hidden
+    //   checkbox that only opens a menu gets none.
+    //
+    // Names to draw start with U+2063 (invisible separator): send_text() draws
+    // only those. They follow the value on change and input events, and new
+    // controls through a MutationObserver.
     run_javascript(
-        "(()=>{if(document.__tetronPlaceholders)return;document.__tetronPlaceholders=1;"
-        "const q='input[placeholder]:not([aria-label]):not([aria-labelledby]),"
-        "textarea[placeholder]:not([aria-label]):not([aria-labelledby])';"
-        "let t=0;const f=()=>{t=0;for(const e of document.querySelectorAll(q))"
-        "if(e.placeholder&&!(e.labels&&e.labels.length))e.setAttribute('aria-label',e.placeholder)};"
-        "f();new MutationObserver(()=>{if(!t)t=setTimeout(f,500)})"
-        ".observe(document.documentElement,{childList:true,subtree:true})})()"_string);
-
-    // Controls whose text the tree lacks: an input button (button, submit,
-    // reset) has its label as name but no text leaf; a file, date, time or
-    // color input is not in the tree at all. Each gets an aria-label with
-    // what it shows ("Browse… No file selected.", the chosen file, the date)
-    // and, where it has no role, role=button, which brings it into the tree.
-    // The label starts with U+2063 (invisible separator): send_text() draws
-    // only names with that mark, so a site's own label on an icon button is
-    // not drawn over its icon. A site's own aria-label is left alone. Labels
-    // follow the value on change and input events, and new controls as for
-    // placeholders.
-    run_javascript(
-        "(()=>{if(document.__tetronControls)return;document.__tetronControls=1;const M='\u2063';"
-        "const q='input[type=file],input[type=date],input[type=time],input[type=datetime-local],input[type=month],"
-        "input[type=week],input[type=color],input[type=button],input[type=submit],input[type=reset]';"
-        "const text=e=>{const t=e.type;if(t==='file'){const n=e.files?e.files.length:0;"
-        "return 'Browse\u2026 '+(n===0?(e.multiple?'No files selected.':'No file selected.'):n===1?e.files[0].name:n+' files selected.')}"
-        "if(t==='submit'||t==='reset')return e.value||(t==='submit'?'Submit':'Reset');const f0={date:'yyyy-mm-dd',time:'--:--','datetime-local':'yyyy-mm-dd --:--',month:'yyyy-mm',week:'yyyy-Www'};"
-        "return e.value||f0[t]||''};"
-        "let t=0;const f=()=>{t=0;for(const e of document.querySelectorAll(q)){const a=e.getAttribute('aria-label');"
-        "if(a!==null&&!a.startsWith(M))continue;const v=text(e);if(!v)continue;if(a!==M+v)e.setAttribute('aria-label',M+v);"
-        "if(!e.hasAttribute('role'))e.setAttribute('role','button')}};"
+        "(()=>{if(document.__tetronControls)return;document.__tetronControls=1;const M='⁣';"
+        "const q='input,textarea,select:not([multiple])';"
+        "const ids=new Map();"
+        "const name=(e,v)=>{let id=ids.get(v);if(!id){id='tetron-n'+ids.size;const s=document.createElement('span');"
+        "s.id=id;s.textContent=v;s.style.display='none';document.documentElement.append(s);ids.set(v,id)}"
+        "if(e.getAttribute('aria-labelledby')!==id)e.setAttribute('aria-labelledby',id)};"
+        "const small=e=>{const r=e.getBoundingClientRect();return r.width>=8&&r.width<=40&&r.height>=8&&r.height<=40};"
+        "const toggle=e=>{const s=e.nextElementSibling;if(!small(e)||(getComputedStyle(e).opacity==='0'&&!(s&&small(s)&&!s.textContent.trim())))return '';"
+        "return e.type==='radio'?(e.checked?'◉':'○'):(e.checked?'☑':'☐')};"
+        "const text=e=>{if(e.localName==='select'){const o=e.selectedOptions[0];return o?M+o.label+' ▾':''}"
+        "const t=e.type;if(t==='radio'||t==='checkbox'){const g=toggle(e);return g&&M+g}"
+        "if(t==='file'){const n=e.files?e.files.length:0;"
+        "return M+'Browse… '+(n===0?(e.multiple?'No files selected.':'No file selected.'):n===1?e.files[0].name:n+' files selected.')}"
+        "if(t==='submit'||t==='reset')return M+(e.value||(t==='submit'?'Submit':'Reset'));"
+        "const f0={date:'yyyy-mm-dd',time:'--:--','datetime-local':'yyyy-mm-dd --:--',month:'yyyy-mm',week:'yyyy-Www'};"
+        "if(t in f0||t==='button'||t==='color'){const v=e.value||f0[t];return v&&M+v}"
+        "return e.placeholder||''};"
+        "let t=0;const f=()=>{t=0;for(const e of document.querySelectorAll(q)){"
+        "if(e.hasAttribute('aria-label')||(e.getAttribute('aria-labelledby')||'tetron-n').indexOf('tetron-n')!==0)continue;"
+        "const v=text(e);if(!v)continue;name(e,v);"
+        "if(/^(file|date|time|datetime-local|month|week|color)$/.test(e.type)&&!e.hasAttribute('role'))e.setAttribute('role','button')}};"
         "f();addEventListener('change',f,true);addEventListener('input',f,true);"
         "new MutationObserver(()=>{if(!t)t=setTimeout(f,500)})"
-        ".observe(document.documentElement,{childList:true,subtree:true})})()"_string);
+        ".observe(document,{childList:true,subtree:true})})()"_string);
 }
 
 void TetronView::did_visit_page(URL::URL const& url, Optional<String> const& title, WebView::HistoryVisitTransition transition)
@@ -679,7 +689,7 @@ static double contrast_ratio(u32 a, u32 b)
     return (max(la, lb) + 0.05) / (min(la, lb) + 0.05);
 }
 
-// The start of a control's label set by apply_placeholder_names(): U+2063.
+// The start of a control's name set by apply_placeholder_names(): U+2063.
 static constexpr StringView control_mark = "\xe2\x81\xa3"sv;
 
 // A tree node id and its depth, for the walk in send_text().
@@ -734,7 +744,8 @@ void TetronView::send_text()
                 warnln("debug-field: role {} name '{}' value '{}' children {} bounds {}", n->role, n->name, n->value, n->child_ids.size(), n->bounds);
             bool shows_name = n->is_editable && n->value.is_empty() && n->child_ids.is_empty() && !n->name.is_empty();
             // A control labelled by apply_placeholder_names() (marked name).
-            shows_name |= n->child_ids.is_empty() && n->name.bytes_as_string_view().starts_with(control_mark);
+            // (A <select> has its options as children.)
+            shows_name |= (n->child_ids.is_empty() || n->role == "combobox"sv) && n->name.bytes_as_string_view().starts_with(control_mark);
             if ((!n->value.is_empty() || shows_name) && n->role != "text leaf"sv && !n->bounds.is_empty())
                 fields.append(id);
             // A full-width band (a header, an app shell whose content flows
@@ -915,10 +926,26 @@ void TetronView::send_text()
         int width = static_cast<int>(node->bounds.width() * ratio);
         int top = static_cast<int>(node->bounds.y() * ratio);
         int height = static_cast<int>(node->bounds.height() * ratio);
-        if (width < 4 * cw || height < ch_px)
-            continue;
         auto name = node->name.bytes_as_string_view();
         bool control = name.starts_with(control_mark);
+        // A radio button, checkbox or switch: one glyph, over its box
+        // (given to the UI as a square: a switch is wider than high).
+        if (control && (node->role == "radio"sv || node->role == "checkbox"sv || node->role == "switch"sv)) {
+            auto glyph = name.substring_view(control_mark.length());
+            tetron_text_char ch {};
+            ch.x = left;
+            ch.height = max(1, max(width, height));
+            ch.y = top - (ch.height - height) / 2;
+            ch.bg = TETRON_NO_BG;
+            ch.flags = TETRON_TEXT_TOGGLE;
+            ch.run = static_cast<u32>(pair_int_hash(static_cast<u32>(id), 0x20000u));
+            memcpy(ch.text, glyph.characters_without_null_termination(), min(glyph.length(), sizeof(ch.text) - 1));
+            chars.append(ch);
+            continue;
+        }
+        // (A control may be a little lower than a row, as a <select> is.)
+        if (width < 4 * cw || height < (control ? ch_px * 3 / 4 : ch_px))
+            continue;
         bool placeholder = node->value.is_empty() && !control;
         auto shown = control ? name.substring_view(control_mark.length()) : placeholder ? name : node->value.bytes_as_string_view();
         auto lines = shown.split_view('\n', SplitBehavior::KeepEmpty);
@@ -941,6 +968,9 @@ void TetronView::send_text()
             if (control) {
                 code_points.resize(min(code_points.size(), static_cast<size_t>(max(1, width / cw - 1))));
                 x0 = left + max(cw / 2, (width - static_cast<int>(code_points.size()) * cw) / 2);
+            } else if (placeholder) {
+                // A hint is read from its start.
+                code_points.resize(min(code_points.size(), static_cast<size_t>(max(1, max_cols))));
             } else if (code_points.size() > static_cast<size_t>(max_cols)) {
                 skip = code_points.size() - max_cols;
             }

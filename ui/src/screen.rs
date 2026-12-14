@@ -59,6 +59,9 @@ pub const TEXT_FIELD: u32 = 16;
 /// TextChar::flags bit (TETRON_TEXT_DIM): hint text, drawn halfway between
 /// its color and the background.
 pub const TEXT_DIM: u32 = 32;
+/// TextChar::flags bit (TETRON_TEXT_TOGGLE): a radio button or checkbox,
+/// drawn as its glyph in place of its square box of pixels.
+pub const TEXT_TOGGLE: u32 = 64;
 
 /// How far right a run may move to avoid text already drawn in its row.
 const MAX_SHIFT: u32 = 2;
@@ -333,7 +336,7 @@ impl Screen {
         {
             let mut seen = std::collections::HashSet::new();
             for ch in text {
-                if ch.text == " " || ch.x < 0 || ch.y + ch.height / 2 < 0 || !seen.insert(ch.run) {
+                if ch.text == " " || ch.flags & TEXT_TOGGLE != 0 || ch.x < 0 || ch.y + ch.height / 2 < 0 || !seen.insert(ch.run) {
                     continue;
                 }
                 let (col, row) = (ch.x as u32 / px_w, (ch.y + ch.height / 2) as u32 / px_h);
@@ -363,7 +366,7 @@ impl Screen {
         // color, since the typed letters cover less than half of the cells.
         let mut field_samples: std::collections::HashMap<u32, Vec<Color>> = std::collections::HashMap::new();
         for ch in text {
-            if ch.x < 0 || ch.y < 0 {
+            if ch.x < 0 || ch.y < 0 || ch.flags & TEXT_TOGGLE != 0 {
                 continue;
             }
             let (col, row) = (ch.x as u32 / px_w, (ch.y + ch.height / 2) as u32 / px_h);
@@ -413,7 +416,7 @@ impl Screen {
 
         for (i, ch) in text.iter().enumerate() {
             let middle = ch.y + ch.height / 2;
-            if ch.x < 0 || middle < 0 || (middle as u32 / px_h) >= rows {
+            if ch.flags & TEXT_TOGGLE != 0 || ch.x < 0 || middle < 0 || (middle as u32 / px_h) >= rows {
                 continue;
             }
 
@@ -517,6 +520,36 @@ impl Screen {
                 cell.quadrant = (bg, bg, bg, bg);
                 cell.grapheme = Some(Arc::new(Grapheme { char: ch.text.clone(), index: i as usize, width: width as usize, color: fg }));
             }
+        }
+
+        // Radio buttons and checkboxes: the box's cells take the color of
+        // the page left of it, and the glyph goes in the cell at its middle.
+        for ch in text.iter().filter(|c| c.flags & TEXT_TOGGLE != 0 && c.x >= 0 && c.y >= 0) {
+            let middle = ch.y + ch.height / 2;
+            // The row of the label beside it, when there is one: the box's own
+            // middle can round to the row above.
+            let label_middle = text
+                .iter()
+                .filter(|t| t.flags & TEXT_TOGGLE == 0 && t.x >= ch.x + ch.height && t.x < ch.x + ch.height + 3 * px_w as i32)
+                .map(|t| t.y + t.height / 2)
+                .filter(|m| (m - middle).abs() <= px_h as i32)
+                .min_by_key(|m| (m - middle).abs());
+            let (col, row) = ((ch.x + ch.height / 2) as u32 / px_w, label_middle.unwrap_or(middle) as u32 / px_h);
+            if col >= self.cols || row >= rows || cells[at(col, row)].grapheme.is_some() {
+                continue;
+            }
+            let (c0, c1) = (ch.x as u32 / px_w, ((ch.x + ch.height - 1) as u32 / px_w).min(self.cols - 1));
+            let bg = if c0 > 0 { cells[at(c0 - 1, row)].quadrant.1 } else { Color::new(255, 255, 255) };
+            let fg = if luma(bg) < 128 { Color::new(255, 255, 255) } else { Color::new(0, 0, 0) };
+            for r in ch.y as u32 / px_h..=((ch.y + ch.height - 1) as u32 / px_h).min(rows - 1) {
+                for c in c0..=c1 {
+                    let cell = &mut cells[at(c, r)];
+                    if cell.grapheme.is_none() {
+                        cell.quadrant = (bg, bg, bg, bg);
+                    }
+                }
+            }
+            cells[at(col, row)].grapheme = Some(Arc::new(Grapheme { char: ch.text.clone(), index: 0, width: 1, color: fg }));
         }
 
         // 5. Selection mark left in cells with no text (the rest of a line
@@ -778,5 +811,35 @@ mod tests {
         for col in 0..2 {
             assert_eq!(cells[col].quadrant, (white, white, green, green), "column {col}");
         }
+    }
+
+    /// A radio button's pixels give way to its glyph, on the page's color.
+    #[test]
+    fn a_toggle_replaces_its_box_with_its_glyph() {
+        let mut screen = Screen::new(File::create("/dev/null").unwrap()).unwrap();
+        screen.resize(5, 2);
+        let (white, blue) = (Color::new(255, 255, 255), Color::new(50, 100, 200));
+        let mut cells = screen.blank(white);
+        cells[1].quadrant = (blue, blue, blue, blue);
+        cells[2].quadrant = (blue, white, white, blue);
+        let toggle = TextChar { x: 2, y: 0, height: 4, text: "\u{25c9}".into(), fg: white, bg: None, flags: TEXT_TOGGLE, run: 1 };
+        screen.draw_page_text(&mut cells, &[toggle], 0, 2, &[]);
+        assert_eq!(cells[1].quadrant, (white, white, white, white));
+        assert_eq!(cells[2].quadrant, (white, white, white, white));
+        assert_eq!(cells[2].grapheme.as_ref().unwrap().char, "\u{25c9}");
+    }
+
+    /// The glyph goes on its label's row, also when the box's middle is above it.
+    #[test]
+    fn a_toggle_takes_its_labels_row() {
+        let mut screen = Screen::new(File::create("/dev/null").unwrap()).unwrap();
+        screen.resize(8, 3);
+        let mut cells = screen.blank(Color::new(255, 255, 255));
+        cells[8 + 3].quadrant.0 = Color::new(0, 0, 0); // the label's ink
+        let ch = |x, y, text: &str, flags| TextChar { x, y, height: 4, text: text.into(), fg: Color::new(0, 0, 0), bg: None, flags, run: flags };
+        let text = [ch(0, 1, "\u{25cb}", TEXT_TOGGLE), ch(6, 3, "a", 0)];
+        screen.draw_page_text(&mut cells, &text, 0, 3, &[]);
+        assert_eq!(cells[8 + 1].grapheme.as_ref().unwrap().char, "\u{25cb}");
+        assert_eq!(cells[8 + 3].grapheme.as_ref().unwrap().char, "a");
     }
 }
