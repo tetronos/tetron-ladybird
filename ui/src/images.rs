@@ -42,6 +42,9 @@ pub const MEDIA_CANVAS: u32 = 2;
 pub const MEDIA_SVG: u32 = 3;
 /// An iframe: its whole box, since the page can not look inside other sites.
 pub const MEDIA_FRAME: u32 = 4;
+/// A small picture or CSS-drawn icon: transparent outside its own box, so it
+/// does not hide the text sharing its cells.
+pub const MEDIA_ICON: u32 = 5;
 
 /// A block of cells: column, row (terminal), columns, rows.
 pub type CellRect = (u32, u32, u32, u32);
@@ -228,6 +231,32 @@ pub fn shrink(rgb: &[u8], w: u32, h: u32, level: u32) -> (Vec<u8>, u32, u32) {
     (resample(rgb, w, h, w2, h2), w2, h2)
 }
 
+/// Send `rgb` (`w` x `h`, to cover cells `at`) as image `image`. An icon
+/// goes as RGBA, transparent outside its box.
+fn send(out: &mut Vec<u8>, image: u32, rgb: &[u8], w: u32, h: u32, at: CellRect, rect: &MediaRect, area: &Area) {
+    if rect.kind != MEDIA_ICON {
+        kitty::transmit(out, image, rgb, w, h, at.0, at.1, at.2, at.3);
+        return;
+    }
+    // The box in the sent image's pixels: from page pixels, relative to the
+    // cells' top left corner, scaled to the image's size.
+    let span = |start: i32, len: i32, origin: u32, cells: u32, size: u32| {
+        let full = (cells.max(1)) as i64;
+        let from = (start as i64 - origin as i64) * size as i64 / full;
+        let to = ((start + len) as i64 - origin as i64) * size as i64 / full;
+        from.max(0)..to.min(size as i64)
+    };
+    let xs = span(rect.x, rect.w, at.0 * area.cell_w, at.2 * area.cell_w, w);
+    let ys = span(rect.y, rect.h, (at.1 - area.top) * area.cell_h, at.3 * area.cell_h, h);
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for (i, px) in rgb.chunks_exact(3).enumerate() {
+        let (x, y) = (i as i64 % w as i64, i as i64 / w as i64);
+        rgba.extend_from_slice(px);
+        rgba.push(if xs.contains(&x) && ys.contains(&y) { 255 } else { 0 });
+    }
+    kitty::transmit(out, image, &rgba, w, h, at.0, at.1, at.2, at.3);
+}
+
 /// `a` lies inside `b` and is smaller.
 fn inside(a: CellRect, b: CellRect) -> bool {
     a != b && a.0 >= b.0 && a.1 >= b.1 && a.0 + a.2 <= b.0 + b.2 && a.1 + a.3 <= b.1 + b.3
@@ -248,7 +277,8 @@ pub fn cells_of(rect: &MediaRect, area: &Area) -> Option<CellRect> {
     let r0 = rect.y.div_euclid(ch).max(0);
     let c1 = ((rect.x + rect.w + cw - 1).div_euclid(cw)).min(area.cols as i32);
     let r1 = ((rect.y + rect.h + ch - 1).div_euclid(ch)).min(area.rows as i32);
-    if c1 - c0 < 2 || r1 - r0 < 1 {
+    let min_cols = if rect.kind == MEDIA_ICON { 1 } else { 2 };
+    if c1 - c0 < min_cols || r1 - r0 < 1 {
         return None;
     }
     Some((c0 as u32, area.top + r0 as u32, (c1 - c0) as u32, (r1 - r0) as u32))
@@ -329,7 +359,7 @@ impl Images {
                     }
                     let (w2, h2) = area.sent_size(at, w, h);
                     let rgb = resample(&rgb, w, h, w2, h2);
-                    kitty::transmit(out, image, &rgb, w2, h2, at.0, at.1, at.2, at.3);
+                    send(out, image, &rgb, w2, h2, at, rect, area);
                     if let Some(st) = &mut self.stats { st.last = (w2, h2, 1) }
                     self.tally(true);
                     (now, 1)
@@ -345,7 +375,7 @@ impl Images {
                     let rgb = resample(&rgb, w, h, w1, h1);
                     let (small, w2, h2) = shrink(&rgb, w1, h1, level);
                     let before = out.len();
-                    kitty::transmit(out, image, &small, w2, h2, at.0, at.1, at.2, at.3);
+                    send(out, image, &small, w2, h2, at, rect, area);
                     if let Some(st) = &mut self.stats { st.last = (w2, h2, level) }
                     self.window.push_back((now, out.len() - before));
                     self.tally(true);
@@ -355,7 +385,7 @@ impl Images {
                 None => {
                     let (w2, h2) = area.sent_size(at, w, h);
                     let rgb = resample(&rgb, w, h, w2, h2);
-                    kitty::transmit(out, image, &rgb, w2, h2, at.0, at.1, at.2, at.3);
+                    send(out, image, &rgb, w2, h2, at, rect, area);
                     if let Some(st) = &mut self.stats { st.last = (w2, h2, 1) }
                     self.tally(true);
                     (now, 1)
@@ -657,5 +687,15 @@ mod tests {
         images.window.clear();
         images.window.push_back((now, 600));
         assert_eq!(images.change_level(now), Some(1));
+    }
+
+    /// An icon in part of its cells: only its own box is opaque.
+    #[test]
+    fn an_icon_is_transparent_outside_its_box() {
+        let (a, mut out) = (area(), Vec::new());
+        let icon = MediaRect { id: 1, kind: MEDIA_ICON, x: 2, y: 0, w: 2, h: 8 };
+        assert_eq!(cells_of(&icon, &a), Some((0, 2, 1, 1)), "one cell is enough");
+        send(&mut out, 7, &[9u8; 4 * 8 * 3], 4, 8, (0, 2, 1, 1), &icon, &a);
+        assert!(String::from_utf8_lossy(&out).contains("f=32"));
     }
 }

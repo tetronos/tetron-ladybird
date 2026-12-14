@@ -81,7 +81,7 @@
 <div class="card"><h3>GPU acceleration</h3><p>Pages that paint a lot run faster on the GPU on NVIDIA, Intel and Apple M1. Off by default, so your GPU stays free; turn it on in <code>about:settings</code> (Advanced) and pick which GPU. No X11 or Wayland needed.</p></div>
 <div class="card"><h3>Text stays text</h3><p>Page text is drawn as terminal characters, so it is sharp at any font size and copies cleanly.</p></div>
 <div class="card"><h3>Dump and search</h3><p><code>--dump URL</code> prints a page as text with its links, after scripts run. <code>--search words</code> lists DuckDuckGo results.</p></div>
-<div class="card"><h3>Pictures as pixels</h3><p>On VTium, kitty, Ghostty and WezTerm, images, video, canvas and embedded players show at full resolution over their cells. Other terminals show them as cells.</p></div>
+<div class="card"><h3>Pictures as pixels</h3><p>On VTium, kitty, Ghostty and WezTerm, images, video, canvas, embedded players and small icons show at full resolution over their cells. Other terminals show them as cells.</p></div>
 <div class="card"><h3>Mouse first</h3><p>Tabs, back, forward, reload, bookmarks and the address field by click. Right click for the menu, middle click for a background tab.</p></div>
 <div class="card"><h3>Keys too</h3><p>Ctrl+L for the address, Ctrl+T and Ctrl+W for tabs, Alt+Left and Alt+Right for history, Ctrl+D to bookmark.</p></div>
 <div class="card"><h3>Works over SSH</h3><p>Select page text with the mouse and press Ctrl+C. Copy uses OSC 52, so the text, the address or a Markdown link reaches your own clipboard from a remote machine.</p></div>
@@ -126,7 +126,7 @@ tetron-ladybird https://en.wikipedia.org/</pre>
 <p>On macOS, <a href="https://ghostty.org/">Ghostty</a> is the recommended terminal: pictures and video as real pixels, and fast. iTerm2 shows them too, but more slowly; Terminal.app shows pictures as cells.</p>
 <p>Run it with no address for the start page with your bookmarks. The <a href="https://github.com/tetronos/tetron-ladybird#readme">README</a> lists every key, option and setting, and how to build it from source (Docker on Linux, natively on macOS).</p>
 </div></section>
-<section><div class="wrap"><div class="card"><h3>Early development</h3><p>Usable for reading and browsing. The Ladybird engine is pre-alpha, so some sites break. Text inside iframes is not shown as text, and CSS background pictures stay cells. YouTube stops playing inside the engine after about 28 seconds; use Play in video player. tetron-ladybird is not an official Ladybird product; it is a separate program built on the <a href="https://ladybird.org/">Ladybird</a> engine.</p></div></div></section>
+<section><div class="wrap"><div class="card"><h3>Early development</h3><p>Usable for reading and browsing. The Ladybird engine is pre-alpha, so some sites break. Text inside iframes is not shown as text, and large CSS background pictures stay cells. YouTube stops playing inside the engine after about 28 seconds; use Play in video player. tetron-ladybird is not an official Ladybird product; it is a separate program built on the <a href="https://ladybird.org/">Ladybird</a> engine.</p></div></div></section>
 </main>
 <footer><div class="wrap">Open source under the <a href="https://github.com/tetronos/tetron-ladybird/blob/main/license.md">BSD-3-Clause</a> license. <a href="https://github.com/tetronos/tetron-ladybird/issues">Report a problem</a>. Back to <a href="https://tetronos.github.io/">tetronos</a>.</div></footer>
 <script>

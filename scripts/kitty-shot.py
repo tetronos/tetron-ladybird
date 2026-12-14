@@ -208,7 +208,8 @@ class Emu:
                     d.text((x0, y0 + ch * 0.05), c, font=font, fill=fg)
         for i, (col, row, c, r) in self.placed.items():
             if i in self.images:
-                img.paste(self.images[i].resize((c * cw, r * ch), Image.LANCZOS), (col * cw, row * ch))
+                im = self.images[i].resize((c * cw, r * ch), Image.LANCZOS)
+                img.paste(im, (col * cw, row * ch), im if im.mode == "RGBA" else None)
         img.save(out, optimize=True)
 
 

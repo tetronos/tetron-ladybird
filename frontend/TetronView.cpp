@@ -336,8 +336,21 @@ TetronView::CellPixels TetronView::cell_pixels() const
 // accessibility tree, so the page is asked directly. Each element keeps an id
 // for the life of the document (a WeakMap), so the UI can tell a picture that
 // moved from a new one.
+//
+// Small ones are icons (kind 5), as are small elements an icon is drawn on
+// with CSS: a background or mask image of the element or its ::before/::after.
+// An icon counts only where a click would hit it or an element near it in the
+// page (a transparent checkbox over a menu button), so that covered ones are
+// not shown. Icons come last: the UI takes a limited number.
 static constexpr StringView media_script = R"~~~((()=>{const d=document;if(!d.__tetronMedia){d.__tetronMedia=new WeakMap();d.__tetronMediaNext=0;}
-const ids=d.__tetronMedia,W=innerWidth,H=innerHeight,out=[];
+const ids=d.__tetronMedia,W=innerWidth,H=innerHeight,out=[],icons=[];
+const add=(e,r,k)=>{let id=ids.get(e);if(!id){id=++d.__tetronMediaNext;ids.set(e,id);}
+(k===5?icons:out).push(Math.round(r.left)+','+Math.round(r.top)+','+Math.round(r.width)+','+Math.round(r.height)+','+k+','+id);};
+const small=r=>r.width<=48&&r.height<=48;
+const hit=(e,r)=>{const h=d.elementFromPoint(r.left+r.width/2,r.top+r.height/2),g=e.parentElement&&e.parentElement.parentElement;
+return !h||e.contains(h)||h.contains(e)||!!(g&&g!==d.body&&g.contains(h))};
+const url=s=>s&&s.includes('url(');
+const drawn=s=>url(s.backgroundImage)||url(s.maskImage)||url(s.webkitMaskImage);
 for(const e of d.querySelectorAll('img,video,canvas,svg,iframe,[style*="background-image"]')){
 const r=e.getBoundingClientRect(),t=e.localName,m=t==='iframe'?32:4;
 if(r.width<m||r.height<m||r.bottom<=0||r.right<=0||r.top>=H||r.left>=W)continue;
@@ -346,10 +359,17 @@ if(t==='img'&&e.complete&&e.naturalWidth===0)continue;
 if(!/^(img|video|canvas|svg|iframe)$/.test(t)&&!e.style.backgroundImage.includes('url('))continue;
 const cs=getComputedStyle(e);
 if(cs.visibility!=='visible'||cs.opacity==='0')continue;
-let id=ids.get(e);if(!id){id=++d.__tetronMediaNext;ids.set(e,id);}
 const k=t==='video'?1:t==='canvas'?2:t==='svg'?3:t==='iframe'?4:0;
-out.push(Math.round(r.left)+','+Math.round(r.top)+','+Math.round(r.width)+','+Math.round(r.height)+','+k+','+id);}
-return out.join(';');})())~~~"sv;
+add(e,r,(k===0||k===3)&&small(r)?5:k);}
+for(const e of d.body?d.body.getElementsByTagName('*'):[]){
+const t=e.localName;if(/^(img|video|canvas|svg|iframe)$/.test(t)||e.closest('svg'))continue;
+const r=e.getBoundingClientRect();
+if(r.width<8||r.height<8||!small(r)||r.bottom<=0||r.right<=0||r.top>=H||r.left>=W)continue;
+const cs=getComputedStyle(e);
+if(cs.visibility!=='visible'||cs.opacity==='0')continue;
+if(!(drawn(cs)||['::before','::after'].some(p=>{const s=getComputedStyle(e,p);return s.content!=='none'&&drawn(s)}))||!hit(e,r))continue;
+add(e,r,5);}
+return out.concat(icons).join(';');})())~~~"sv;
 
 void TetronView::request_media()
 {
