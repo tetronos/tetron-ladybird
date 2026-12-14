@@ -142,19 +142,23 @@ const failed=document.querySelector('main button[data-url]');
 if(failed&&document.title.startsWith('Can’t reach '))
  return '\x01tetron-dump-error\n'+document.title+': '+document.querySelector('main p').textContent.trim();
 function results(){
- let n=0;
+ const found=[];
  for(const r of document.querySelectorAll('.result:not(.result--ad)')){
   const a=r.querySelector('a.result__a');if(!a)continue;
   // The link goes through DuckDuckGo: the address is its uddg parameter.
   const to=new URL(a.href);const url=to.searchParams.get('uddg')||to.href;
-  const number=(++n)+'. ';
-  gap=true;mark=number;brk=true;emit(a.textContent.trim());flush();
+  found.push({title:a.textContent.trim(),url,about:r.querySelector('.result__snippet')});}
+ // An "Official site" entry that repeats another result's address adds nothing.
+ const bare=u=>u.replace(/\/$/,'');
+ const list=found.filter(f=>f.title!=='Official site'||!found.some(o=>o!==f&&bare(o.url)===bare(f.url)));
+ list.forEach((f,i)=>{
+  const number=(i+1)+'. ';
+  gap=true;mark=number;brk=true;emit(f.title);flush();
   indent=' '.repeat(number.length);
-  put(indent+url);
-  const about=r.querySelector('.result__snippet');
-  if(about){brk=true;emit(about.textContent.replace(/\s+/g,' ').trim());flush();}
-  indent='';}
- return n;}
+  put(indent+f.url);
+  if(f.about){brk=true;emit(f.about.textContent.replace(/\s+/g,' ').trim());flush();}
+  indent='';});
+ return list.length;}
 if(SEARCH){
  if(!results()){
   if(!document.querySelector('.no-results'))
