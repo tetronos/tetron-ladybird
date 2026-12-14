@@ -37,17 +37,19 @@ fn goto(out: &mut Vec<u8>, col: u32, row: u32) {
     let _ = write!(out, "\x1b[{};{}H", row + 1, col + 1);
 }
 
-/// Transmit `rgb` (`width` x `height` pixels) as image `id` and show it at
+/// Transmit `rgb` (`width` x `height` pixels, RGB or, when it is 4 bytes a
+/// pixel, RGBA) as image `id` and show it at
 /// cell (`col`, `row`), scaled to `cols` x `rows` cells, above the text
 /// (`z=1`). Replaces image `id` and its placement if it exists.
 pub fn transmit(out: &mut Vec<u8>, id: u32, rgb: &[u8], width: u32, height: u32, col: u32, row: u32, cols: u32, rows: u32) {
     let data = base64(&zlib(rgb));
+    let format = if rgb.len() == (width * height * 4) as usize { 32 } else { 24 };
     goto(out, col, row);
     let chunks: Vec<&[u8]> = data.as_bytes().chunks(CHUNK).collect();
     for (i, chunk) in chunks.iter().enumerate() {
         let more = (i + 1 < chunks.len()) as u8;
         if i == 0 {
-            let _ = write!(out, "\x1b_Ga=T,f=24,o=z,t=d,i={id},p=1,s={width},v={height},c={cols},r={rows},C=1,z=1,q=2,m={more};");
+            let _ = write!(out, "\x1b_Ga=T,f={format},o=z,t=d,i={id},p=1,s={width},v={height},c={cols},r={rows},C=1,z=1,q=2,m={more};");
         } else {
             let _ = write!(out, "\x1b_Gm={more},q=2;");
         }

@@ -217,6 +217,9 @@ enum tetron_media_kind {
     TETRON_MEDIA_KIND_SVG = 3,
     // An iframe: its whole box (other sites can not be looked into).
     TETRON_MEDIA_KIND_FRAME = 4,
+    // A small picture or CSS-drawn icon: shown only over its own box, so the
+    // text in the rest of its cells stays.
+    TETRON_MEDIA_KIND_ICON = 5,
 };
 
 typedef struct {
