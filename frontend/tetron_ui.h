@@ -199,6 +199,10 @@ enum tetron_text_flag {
     /* Hint text (an empty field's placeholder): drawn halfway between the
      * text color and the background. */
     TETRON_TEXT_DIM = 32,
+    /* A radio button or checkbox: text is the glyph for its state, and x, y,
+     * height give its box, taken as square. The UI replaces the box's pixels
+     * with the glyph. */
+    TETRON_TEXT_TOGGLE = 64,
 };
 
 /* All visible text of a tab, replacing what was sent before. Copied. */
