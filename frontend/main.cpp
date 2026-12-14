@@ -184,8 +184,13 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
     char force_cpu[] = "--force-cpu-painting";
     char profile_option[] = "--profile";
     char temporary_option[] = "--temporary-profile";
-    Vector<char*> engine_argv { arguments.argv[0], force_cpu };
-    Vector<StringView> engine_strings { arguments.strings[0], "--force-cpu-painting"sv };
+    Vector<char*> engine_argv { arguments.argv[0] };
+    Vector<StringView> engine_strings { arguments.strings[0] };
+    // Experiment: GPU painting only when the user asks for it.
+    if (auto const* gpu = getenv("TETRON_LADYBIRD_GPU"); !gpu || StringView { gpu, strlen(gpu) } != "1"sv) {
+        engine_argv.append(force_cpu);
+        engine_strings.append("--force-cpu-painting"sv);
+    }
     if (profile) {
         engine_argv.append(profile_option);
         engine_argv.append(const_cast<char*>(profile_name.characters()));
