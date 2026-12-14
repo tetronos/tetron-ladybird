@@ -346,6 +346,7 @@ impl Screen {
         let mut last: Option<(u32, u32, u32, i32)> = None;
         let mut placed = Vec::with_capacity(text.len());
         let mut placed_spaces = Vec::new();
+        let mut space_boxes = Vec::new();
         let luma = |c: Color| (c.r as i32 * 299 + c.g as i32 * 587 + c.b as i32 * 114) / 1000;
 
         // Ink per run: the luma range over the cells under all of a run's
@@ -452,6 +453,7 @@ impl Screen {
                 if run_luma.get(&ch.run).map_or(false, |(lo, hi)| hi - lo > INK_THRESHOLD) {
                     let bg = ch.bg.unwrap_or_else(|| run_bg.get(&ch.run).map_or(Color::new(255, 255, 255), |(_, c)| *c));
                     placed_spaces.push((col, row, marked.get(&i).map_or(bg, |m| m.1)));
+                    space_boxes.push((ch, row, bg, first_col, last_col, first_row, last_row));
                 }
                 continue;
             }
@@ -472,12 +474,28 @@ impl Screen {
 
         // 3. Clear every drawn character's glyph cells first, then 4. draw,
         // so clearing one glyph never wipes a character already drawn.
-        for &(_, _, _, _, _, bg, c0, c1, r0, r1, _) in &placed {
+        // Outside the text's own row only the quadrant halves the line box
+        // touches are cleared, and beside the spaces too: a line that does not
+        // sit on whole rows then colors an even band above and below it, not
+        // the whole rows with gaps at the spaces (a button's notched edge).
+        let glyphs = placed.iter().map(|&(ch, _, _, row, _, bg, c0, c1, r0, r1, _)| (ch, row, bg, c0, c1, r0, r1));
+        for (ch, row, bg, c0, c1, r0, r1) in glyphs.chain(space_boxes.iter().copied()) {
             for r in r0..=r1 {
+                let touched = |half: u32| {
+                    let top = (r * px_h + half * px_h / 2) as i32;
+                    r == row || (ch.y < top + px_h as i32 / 2 && ch.y + ch.height > top)
+                };
+                let (upper, lower) = (touched(0), touched(1));
                 for c in c0..=c1 {
                     let cell = &mut cells[at(c, r)];
-                    if cell.grapheme.is_none() {
-                        cell.quadrant = (bg, bg, bg, bg);
+                    if cell.grapheme.is_some() {
+                        continue;
+                    }
+                    if upper {
+                        (cell.quadrant.0, cell.quadrant.1) = (bg, bg);
+                    }
+                    if lower {
+                        (cell.quadrant.2, cell.quadrant.3) = (bg, bg);
                     }
                 }
             }
@@ -739,5 +757,26 @@ mod tests {
         assert_eq!(cells[8 + 4].grapheme.as_ref().unwrap().color, FIND_FG);
         // The mark is not taken for the background of the rest of the line.
         assert_ne!(bg(3), FIND_MARK);
+    }
+
+    /// A line box half a row down, under a box edge of the page half a row
+    /// above it: the text and its space clear the halves they touch only.
+    #[test]
+    fn text_off_the_row_grid_clears_an_even_band() {
+        let mut screen = Screen::new(File::create("/dev/null").unwrap()).unwrap();
+        screen.resize(4, 3);
+        let (white, green) = (Color::new(255, 255, 255), Color::new(20, 110, 70));
+        let mut cells = screen.blank(green);
+        // Row 0 is above the text's own row (1); the line box starts in the
+        // lower half of row 0. The page there is white, over the button.
+        for col in 0..2 {
+            cells[col].quadrant = (white, white, white, white);
+        }
+        let ch = |x, text: &str| TextChar { x, y: 3, height: 4, text: text.into(), fg: white, bg: Some(green), flags: 0, run: 1 };
+        cells[4].quadrant.0 = Color::new(200, 200, 200); // ink, so the run shows
+        screen.draw_page_text(&mut cells, &[ch(0, "a"), ch(2, " ")], 0, 3, &[]);
+        for col in 0..2 {
+            assert_eq!(cells[col].quadrant, (white, white, green, green), "column {col}");
+        }
     }
 }
