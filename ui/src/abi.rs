@@ -214,6 +214,11 @@ pub extern "C" fn tetron_ui_cli(argc: c_int, argv: *const *const c_char) -> c_in
              --list-profiles            print the profiles made so far\n  \
              --import-bookmarks FILE    add the bookmarks of a bookmarks.html (any browser's export)\n  \
              --export-bookmarks FILE    write the bookmarks as bookmarks.html\n  \
+             --dump URL                 print the page as text, after its scripts have run, and exit;\n                             \
+                                        with it: --width N (0: no wrapping), --no-links,\n                             \
+                                        --wait MS (unchanged this long, default 750), --timeout S (30),\n                             \
+                                        --profile NAME (default: a temporary profile)\n  \
+             --search WORDS             print DuckDuckGo results with their links, and exit\n  \
              -V, --version              print the version\n  \
              -h, --help                 this help\n\n\
              Keys: Ctrl+L address, Ctrl+T new tab, Ctrl+W close tab, Ctrl+PageUp/PageDown tabs,\n\

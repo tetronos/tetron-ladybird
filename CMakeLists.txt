@@ -55,6 +55,7 @@ add_dependencies(tetron_ui tetron_ui_build)
 add_executable(tetron-ladybird
     frontend/main.cpp
     frontend/Browser.cpp
+    frontend/Dump.cpp
     frontend/History.cpp
     frontend/GpuSetting.cpp
     frontend/Suggest.cpp

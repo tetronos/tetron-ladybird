@@ -65,6 +65,19 @@ tetron-ladybird --help
 
 Known limits: text inside iframes is not shown as text (for example some cookie dialogs); CSS background pictures from stylesheets stay cells; the engine is pre-alpha, so some sites break.
 
+### Print a page as text
+
+`tetron-ladybird --dump URL` prints the page as text after its scripts have run, with links numbered and listed at the end (as `lynx -dump`), and exits. It needs no terminal, so it works in pipes and scripts.
+
+- `--width N` wraps at N columns (default: the terminal's, else `$COLUMNS`, else 80; 0 does not wrap), `--no-links` leaves the link numbers and list out.
+- The page is printed once it has loaded and stayed unchanged for `--wait MS` (default 750), at the latest 10 seconds after loading. Raise it for pages that fetch content late.
+- `--timeout S` (default 30) bounds the whole run.
+- A temporary profile is used; `--profile NAME` reads the page with that profile's cookies and logins.
+- The exit status is 1 when the page can not be reached.
+
+`tetron-ladybird --search some words` prints DuckDuckGo results as a numbered list of title, link and summary, and exits. `--width`, `--timeout` and `--profile` work as above.
+
+
 ## Build
 
 Linux: needs Docker (amd64 or arm64; the build runs in `docker/Dockerfile`). macOS: builds natively, with the Xcode Command Line Tools, rustup and the Homebrew packages `autoconf autoconf-archive automake ccache cmake libtool make nasm ninja pkg-config`. The Ladybird release used is named in `ladybird.tag`.

@@ -31,6 +31,7 @@
 #include <unistd.h>
 
 #include "Browser.h"
+#include "Dump.h"
 #include "GpuSetting.h"
 #include "History.h"
 #include "SearchEngine.h"
@@ -150,6 +151,15 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
 {
     if (auto status = tetron_ui_cli(arguments.argc, arguments.argv); status >= 0)
         return status;
+
+    // --dump prints a page as text, --search results: no terminal, no UI.
+    tetron_dump dump {};
+    if (auto status = tetron_ui_dump_options(arguments.argc, arguments.argv, &dump); status >= 0) {
+        if (status != 0)
+            return status;
+        TRY(ensure_runtime_directory());
+        return Tetron::dump_page(arguments, dump);
+    }
 
     if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)) {
         warnln("tetron-ladybird runs in a terminal");

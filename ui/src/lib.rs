@@ -5,6 +5,7 @@ pub mod abi;
 pub mod app;
 pub mod bookmarks;
 pub mod dialog;
+mod dump;
 pub mod files;
 pub mod find;
 pub mod gfx;
