@@ -22,6 +22,7 @@
 #include <LibCore/File.h>
 
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 #if !defined(AK_OS_MACOS)
