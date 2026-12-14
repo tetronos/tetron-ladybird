@@ -180,7 +180,7 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
     // 2. The UI and its wake pipe (non-blocking: the UI never waits on us).
     // Core::System::pipe2 also covers macOS, which has no pipe2(2) before 27.
     auto wake = TRY(Core::System::pipe2(O_CLOEXEC | O_NONBLOCK));
-    auto* ui = tetron_ui_start(terminal_fd, wake[1], arguments.argc, arguments.argv);
+    auto* ui = tetron_ui_start(terminal_fd, wake[1].fd(), arguments.argc, arguments.argv);
     if (!ui)
         return Error::from_string_literal("cannot start the terminal UI");
 
@@ -229,10 +229,10 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
     app->set_browser(&browser);
 
     // UI messages: drain the pipe, then every queued message.
-    auto notifier = Core::Notifier::construct(wake[0], Core::Notifier::Type::Read);
+    auto notifier = Core::Notifier::construct(wake[0].fd(), Core::Notifier::Type::Read);
     notifier->on_activation = [&] {
         char buffer[256];
-        while (read(wake[0], buffer, sizeof(buffer)) > 0) { }
+        while (read(wake[0].fd(), buffer, sizeof(buffer)) > 0) { }
         tetron_msg msg {};
         while (tetron_ui_poll(ui, &msg)) {
             if (msg.kind == TETRON_MSG_QUIT) {

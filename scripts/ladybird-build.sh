@@ -13,6 +13,16 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 preset=${1:-Release}
 "$root/scripts/ladybird-fetch.sh"
 
+# The prefix holds one Ladybird tag. Installing a new one over an old one keeps
+# the old helper processes (upstream renames them), and a release would ship
+# both: set an install of another tag aside (kept, never deleted).
+tag=$(cat "$root/ladybird.tag")
+host_prefix=$root/build/ladybird-prefix
+if [ -d "$host_prefix" ] && [ "$(cat "$host_prefix/ladybird.tag" 2>/dev/null)" != "$tag" ]; then
+    old=$(cat "$host_prefix/ladybird.tag" 2>/dev/null || echo untagged)
+    mv "$host_prefix" "$host_prefix-$old-$(date +%Y%m%d-%H%M%S)"
+fi
+
 # CMake cache entries seeded before ladybird.py reads the cache to pick vcpkg
 # features (an existing entry from an older build is replaced):
 # - ENABLE_INSTALL_HEADERS installs headers and LagomConfig.cmake for our
@@ -56,4 +66,5 @@ run "
     python3 Meta/ladybird.py build --preset $preset
     # Install libraries, helper processes, resources, headers and LagomConfig.cmake.
     cmake --install \$bdir --prefix $prefix
+    cp ../ladybird.tag $prefix/ladybird.tag
 "

@@ -69,7 +69,7 @@ NonnullOwnPtr<TetronView> TetronView::create(Core::AnonymousBuffer theme, Browse
     // Frames must be in CPU memory: the UI samples their pixels.
     view->set_presents_from_cpu_memory(true);
     // 30 frames per second is plenty for a terminal and halves the work.
-    view->set_display_metadata({}, 30, false);
+    view->set_display_metadata({}, 30, {});
     return view;
 }
 
@@ -112,9 +112,9 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
     on_load_finish = [this](URL::URL const& url) {
         if (url.serialize().starts_with_bytes("about:settings"sv)) {
             run_javascript(GpuSetting::settings_script());
-            WebView::Application::the().when_compositor_gpu_device_identity_is_known([weak_this = make_weak_ptr<TetronView>()](auto const& identity) {
+            WebView::Application::the().when_compositor_gpu_device_is_known([weak_this = make_weak_ptr<TetronView>()](auto const& device) {
                 if (weak_this)
-                    weak_this->run_javascript(GpuSetting::state_script(identity));
+                    weak_this->run_javascript(GpuSetting::state_script(device.identity));
             });
         }
         mark_moving(1000);
@@ -124,7 +124,15 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
         send_page_state();
         schedule_text_request();
     };
-    on_accessibility_tree_received = [this](u64 sequence, Vector<WebView::AccessibilityNodeData> nodes) {
+    on_accessibility_tree_received = [this](u64 sequence, WebView::EncodedAccessibilityTree tree) {
+        // (A tree that can not be read is dropped; the frame timeout sends
+        // the frame without new text.)
+        auto decoded = tree.decode();
+        if (decoded.is_error()) {
+            m_tree_in_flight = false;
+            return;
+        }
+        auto nodes = decoded.release_value();
         m_whole_tree_pending = false;
         trace(MUST(String::formatted("tree received, {} nodes", nodes.size())));
         m_tree.update_tree(move(nodes), sequence);
@@ -136,11 +144,12 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
         if (!take_source(result))
             take_media(result);
     };
-    on_accessibility_tree_changed = [this](u64 base_sequence, u64 sequence, WebView::AccessibilityTreeDelta delta) {
+    on_accessibility_tree_changed = [this](u64 base_sequence, u64 sequence, WebView::EncodedAccessibilityTreeDelta encoded) {
         if (m_whole_tree_pending)
             return;
         // A change that does not fit the tree held: start over from the whole tree.
-        if (!m_tree.apply_delta(delta, base_sequence, sequence).has_value()) {
+        auto delta = encoded.decode();
+        if (delta.is_error() || !m_tree.apply_delta(delta.value(), base_sequence, sequence).has_value()) {
             m_whole_tree_pending = true;
             request_accessibility_tree();
             return;
@@ -756,29 +765,29 @@ void TetronView::send_text()
                 continue;
             order.set(id, order.size());
             if (getenv("TETRON_DEBUG_NODES"))
-                warnln("debug-node: role {} name '{}' value '{}' children {} editable {} bounds {}", n->role, n->name, n->value, n->child_ids.size(), n->is_editable, n->bounds);
+                warnln("debug-node: role {} name '{}' value '{}' children {} editable {} bounds {}", n->role, n->name, n->details->value, n->child_ids.size(), n->is_editable, m_tree.bounds_in_viewport(*n));
             // An empty editable field with no content of its own shows its
             // name, dimmed, where a browser shows the placeholder: the tree
             // has no placeholder, but the name falls back to it.
             if (n->is_editable && getenv("TETRON_DEBUG_FIELDS"))
-                warnln("debug-field: role {} name '{}' value '{}' children {} bounds {}", n->role, n->name, n->value, n->child_ids.size(), n->bounds);
-            bool shows_name = n->is_editable && n->value.is_empty() && n->child_ids.is_empty() && !n->name.is_empty();
+                warnln("debug-field: role {} name '{}' value '{}' children {} bounds {}", n->role, n->name, n->details->value, n->child_ids.size(), m_tree.bounds_in_viewport(*n));
+            bool shows_name = n->is_editable && n->details->value.is_empty() && n->child_ids.is_empty() && !n->name.is_empty();
             // A control labelled by apply_placeholder_names() (marked name).
             // (A <select> has its options as children.)
             shows_name |= (n->child_ids.is_empty() || n->role == "combobox"sv) && n->name.bytes_as_string_view().starts_with(control_mark);
-            if ((!n->value.is_empty() || shows_name) && n->role != "text leaf"sv && !n->bounds.is_empty())
+            if ((!n->details->value.is_empty() || shows_name) && n->role != "text leaf"sv && !m_tree.bounds_in_viewport(*n).is_empty())
                 fields.append(id);
             // A full-width band (a header, an app shell whose content flows
             // past it) is not an overlay; previews and dialogs are narrower.
-            auto area = static_cast<double>(n->bounds.width()) * n->bounds.height();
-            bool narrow = n->bounds.width() < 0.8 * (viewport.width().value() / ratio);
+            auto area = static_cast<double>(m_tree.bounds_in_viewport(*n).width()) * m_tree.bounds_in_viewport(*n).height();
+            bool narrow = m_tree.bounds_in_viewport(*n).width() < 0.8 * (viewport.width().value() / ratio);
             bool popup_role = n->role == "listbox"sv || n->role == "menu"sv || n->role == "dialog"sv
                 || n->role == "alertdialog"sv || n->role == "tooltip"sv;
             if (area > 0 && area < 0.6 * viewport_area && narrow) {
                 if (popup_role)
-                    overlays.append({ id, order.size() - 1, n->bounds, true });
+                    overlays.append({ id, order.size() - 1, m_tree.bounds_in_viewport(*n), true });
                 else if (depth == 2 || depth == 3)
-                    overlays.append({ id, order.size() - 1, n->bounds, false });
+                    overlays.append({ id, order.size() - 1, m_tree.bounds_in_viewport(*n), false });
             }
             for (size_t i = n->child_ids.size(); i > 0; --i)
                 stack.append({ n->child_ids[i - 1], depth + 1 });
@@ -794,7 +803,7 @@ void TetronView::send_text()
 
     for (auto id : m_tree.text_leaves_in_order()) {
         auto const* node = m_tree.node(id);
-        if (!node || node->character_offsets.is_empty())
+        if (!node || node->text_geometry->character_count() == 0)
             continue;
         // Text for screen readers only: visually hidden by clipping it, or an
         // element around it, to a pixel or so.
@@ -806,7 +815,7 @@ void TetronView::send_text()
         auto is_hidden = [&] {
             int depth = 0;
             for (auto const* n = node; n && depth < 4; n = m_tree.node(n->parent_id), ++depth) {
-                if (is_tiny(n->bounds))
+                if (is_tiny(m_tree.bounds_in_viewport(*n)))
                     return true;
             }
             return false;
@@ -822,25 +831,25 @@ void TetronView::send_text()
         if (auto const* word = getenv("TETRON_DEBUG_TEXT"); word && node->name.bytes_as_string_view().contains(StringView { word, strlen(word) })) {
             StringBuilder chain;
             for (auto const* n = m_tree.node(node->parent_id); n; n = m_tree.node(n->parent_id))
-                chain.appendff("{}{} ", n->role, n->bounds);
-            auto offsets = node->character_offsets;
-            warnln("debug-text: '{}' color '{}' background '{}' bounds {} first {} last {} breaks {} | {}", node->name, node->color, node->background_color, node->bounds, offsets.first(), offsets.last(), node->line_break_character_offsets, chain.string_view());
+                chain.appendff("{}{} ", n->role, m_tree.bounds_in_viewport(*n));
+            auto const& geometry = *node->text_geometry;
+            warnln("debug-text: '{}' color '{}' background '{}' bounds {} first {} last {} breaks {} | {}", node->name, node->text_style->color, node->text_style->background_color, m_tree.bounds_in_viewport(*node), geometry.character_offset(0), geometry.character_offset(geometry.character_count() - 1), node->text_geometry->line_break_character_offsets(), chain.string_view());
         }
         // Style: color and background come with the text leaf. A link is an
         // ancestor with role "link".
-        u32 fg = parse_color(node->color, 0x000000);
-        u32 bg = parse_color(node->background_color, TETRON_NO_BG);
+        u32 fg = parse_color(node->text_style->color, 0x000000);
+        u32 bg = parse_color(node->text_style->background_color, TETRON_NO_BG);
         // The tree gives a translucent background without its alpha (a faint
         // rgba(0, 0, 0, 0.09) highlight comes as #000000): text that would be
         // unreadable on the color given takes the page's own pixels instead.
         if (bg != TETRON_NO_BG && contrast_ratio(fg, bg) < 1.5)
             bg = TETRON_NO_BG;
         u32 flags = 0;
-        if (node->font_weight.to_number<int>().value_or(400) >= 600)
+        if (node->text_style->font_weight.to_number<int>().value_or(400) >= 600)
             flags |= TETRON_TEXT_BOLD;
-        if (node->font_style != "normal"sv && !node->font_style.is_empty())
+        if (node->text_style->font_style != "normal"sv && !node->text_style->font_style.is_empty())
             flags |= TETRON_TEXT_ITALIC;
-        if (node->text_decoration.contains("underline"sv))
+        if (node->text_style->text_decoration.contains("underline"sv))
             flags |= TETRON_TEXT_UNDERLINE;
         for (auto const* up = m_tree.node(node->parent_id); up; up = m_tree.node(up->parent_id)) {
             if (up->role == "link"sv) {
@@ -858,13 +867,13 @@ void TetronView::send_text()
         Optional<Gfx::IntPoint> ellipsis_at;
         Optional<Gfx::IntPoint> last_offset;
         int last_advance = 0;
-        auto const& breaks = node->line_break_character_offsets;
+        auto const& breaks = node->text_geometry->line_break_character_offsets();
         for (auto code_point : Utf8View { node->name.bytes_as_string_view() }) {
-            if (index >= node->character_offsets.size())
+            if (index >= node->text_geometry->character_count())
                 break;
             while (line + 1 < breaks.size() && static_cast<size_t>(breaks[line + 1]) <= index)
                 ++line;
-            auto offset = node->character_offsets[index++];
+            auto offset = node->text_geometry->character_offset(index++);
             // Characters the page did not lay out (cut off by text-overflow:
             // ellipsis, for one) come with offset (0,0) once the text has
             // advanced past its start. (Before that, (0,0) is the real
@@ -891,9 +900,9 @@ void TetronView::send_text()
             previous_was_space = is_space;
             if (is_space)
                 code_point = ' ';
-            int line_height = line < node->line_heights.size() ? node->line_heights[line] : node->bounds.height();
+            int line_height = line < node->text_geometry->line_heights().size() ? node->text_geometry->line_heights()[line] : m_tree.bounds_in_viewport(*node).height();
 
-            Gfx::IntPoint position { node->bounds.x() + offset.x(), node->bounds.y() + offset.y() + line_height / 2 };
+            Gfx::IntPoint position { m_tree.bounds_in_viewport(*node).x() + offset.x(), m_tree.bounds_in_viewport(*node).y() + offset.y() + line_height / 2 };
             auto leaf_order = order.get(id).value_or(0);
             // Hidden: under a later overlay, or part of an overlay but outside
             // its box (overlays clip their content, like this preview's text).
@@ -908,8 +917,8 @@ void TetronView::send_text()
                 continue;
 
             tetron_text_char ch {};
-            ch.x = static_cast<i32>((node->bounds.x() + offset.x()) * ratio);
-            ch.y = static_cast<i32>((node->bounds.y() + offset.y()) * ratio);
+            ch.x = static_cast<i32>((m_tree.bounds_in_viewport(*node).x() + offset.x()) * ratio);
+            ch.y = static_cast<i32>((m_tree.bounds_in_viewport(*node).y() + offset.y()) * ratio);
             ch.height = max(1, static_cast<i32>(line_height * ratio));
             ch.fg = fg;
             ch.bg = bg;
@@ -925,7 +934,7 @@ void TetronView::send_text()
         }
         if (ellipsis_at.has_value() && !chars.is_empty()) {
             auto ch = chars.last();
-            ch.x = static_cast<i32>((node->bounds.x() + ellipsis_at->x()) * ratio);
+            ch.x = static_cast<i32>((m_tree.bounds_in_viewport(*node).x() + ellipsis_at->x()) * ratio);
             memset(ch.text, 0, sizeof(ch.text));
             memcpy(ch.text, "\xe2\x80\xa6", 3);
             chars.append(ch);
@@ -942,10 +951,10 @@ void TetronView::send_text()
         auto const* node = m_tree.node(id);
         if (!node)
             continue;
-        int left = static_cast<int>(node->bounds.x() * ratio);
-        int width = static_cast<int>(node->bounds.width() * ratio);
-        int top = static_cast<int>(node->bounds.y() * ratio);
-        int height = static_cast<int>(node->bounds.height() * ratio);
+        int left = static_cast<int>(m_tree.bounds_in_viewport(*node).x() * ratio);
+        int width = static_cast<int>(m_tree.bounds_in_viewport(*node).width() * ratio);
+        int top = static_cast<int>(m_tree.bounds_in_viewport(*node).y() * ratio);
+        int height = static_cast<int>(m_tree.bounds_in_viewport(*node).height() * ratio);
         auto name = node->name.bytes_as_string_view();
         bool control = name.starts_with(control_mark);
         // A radio button, checkbox or switch: one glyph, over its box
@@ -966,8 +975,8 @@ void TetronView::send_text()
         // (A control may be a little lower than a row, as a <select> is.)
         if (width < 4 * cw || height < (control ? ch_px * 3 / 4 : ch_px))
             continue;
-        bool placeholder = node->value.is_empty() && !control;
-        auto shown = control ? name.substring_view(control_mark.length()) : placeholder ? name : node->value.bytes_as_string_view();
+        bool placeholder = node->details->value.is_empty() && !control;
+        auto shown = control ? name.substring_view(control_mark.length()) : placeholder ? name : node->details->value.bytes_as_string_view();
         auto lines = shown.split_view('\n', SplitBehavior::KeepEmpty);
         if (placeholder && lines.size() > 1)
             lines.resize(1);
