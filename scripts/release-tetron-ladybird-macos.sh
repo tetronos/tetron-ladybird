@@ -38,9 +38,10 @@ stage=dist/stage
 rm -rf dist
 mkdir -p $stage/MacOS $stage/lib $tree/Contents $tree/bin
 
-# The programs: the browser and every helper, not the Ladybird app or WebDriver.
+# The programs: the browser and every helper, not the Ladybird app or its
+# WebDriver server.
 for f in $src/MacOS/*; do
-    case ${f##*/} in Ladybird|WebDriver) continue ;; esac
+    case ${f##*/} in ladybird|ladybird-driver) continue ;; esac
     cp "$f" $stage/MacOS/
 done
 # Libraries loaded with dlopen, which otool can not see: the bundled FFmpeg
