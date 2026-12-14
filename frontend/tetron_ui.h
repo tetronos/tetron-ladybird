@@ -119,6 +119,21 @@ typedef struct {
  * --import-bookmarks, --export-bookmarks): the exit status, or -1 to go on. */
 int tetron_ui_cli(int argc, char const* const* argv);
 
+/* --dump URL (a page as text) or --search WORDS (its results): print and exit,
+ * no terminal UI. */
+typedef struct {
+    char const* url;
+    char const* profile; /* engine profile, NULL for a temporary one */
+    uint32_t width;      /* columns to wrap at, 0 for no wrapping */
+    uint32_t wait_ms;    /* unchanged this long after loading */
+    uint32_t timeout_s;
+    int links;
+    int search; /* --search: url is a results page, print its results */
+} tetron_dump;
+
+/* -1 without --dump or --search, 0 with *out filled, else the exit status. */
+int tetron_ui_dump_options(int argc, char const* const* argv, tetron_dump* out);
+
 /* Takes over the terminal on terminal_fd (raw mode, mouse reporting, alternate
  * screen) and starts the UI threads. wake_fd: write end of a pipe the engine
  * watches. argc/argv: the program arguments, for UI options. NULL on failure. */
