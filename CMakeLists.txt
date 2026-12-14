@@ -56,6 +56,7 @@ add_executable(tetron-ladybird
     frontend/main.cpp
     frontend/Browser.cpp
     frontend/History.cpp
+    frontend/GpuSetting.cpp
     frontend/Suggest.cpp
     frontend/SearchEngine.cpp
     frontend/TetronView.cpp

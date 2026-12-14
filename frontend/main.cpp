@@ -31,6 +31,7 @@
 #include <unistd.h>
 
 #include "Browser.h"
+#include "GpuSetting.h"
 #include "History.h"
 #include "SearchEngine.h"
 #include "Suggest.h"
@@ -177,6 +178,7 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
     // options we choose: the user's options belong to the UI.
     // --force-cpu-painting: the UI samples page pixels, so frames must be in
     // CPU memory, and a page of 2 x 4 pixels per cell is cheap to paint there.
+    // With GPU painting on, frames are copied back (see send_frame).
     // --profile NAME or --temporary-profile: see engine_profile.
     auto const* profile = tetron_ui_engine_profile(ui);
     auto profile_name = ByteString { profile ? profile : "" };
@@ -186,8 +188,8 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
     char temporary_option[] = "--temporary-profile";
     Vector<char*> engine_argv { arguments.argv[0] };
     Vector<StringView> engine_strings { arguments.strings[0] };
-    // Experiment: GPU painting only when the user asks for it.
-    if (auto const* gpu = getenv("TETRON_LADYBIRD_GPU"); !gpu || StringView { gpu, strlen(gpu) } != "1"sv) {
+    // GPU painting only when the user asks for it (see GpuSetting).
+    if (!Tetron::GpuSetting::start()) {
         engine_argv.append(force_cpu);
         engine_strings.append("--force-cpu-painting"sv);
     }

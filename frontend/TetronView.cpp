@@ -27,6 +27,7 @@
 #include <math.h>
 
 #include "Browser.h"
+#include "GpuSetting.h"
 #include "History.h"
 #include "TetronView.h"
 
@@ -108,7 +109,9 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
         apply_placeholder_names();
         apply_mark_styles();
     };
-    on_load_finish = [this](URL::URL const&) {
+    on_load_finish = [this](URL::URL const& url) {
+        if (url.serialize().starts_with_bytes("about:settings"sv))
+            run_javascript(GpuSetting::settings_script());
         mark_moving(1000);
         apply_cell_fonts();
         apply_placeholder_names();
@@ -174,6 +177,14 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
     // Dialogs: the UI shows them over the page and answers with
     // TETRON_MSG_DIALOG; the page waits until then.
     on_request_alert = [this](Utf16String const& message) {
+        // Our switch in about:settings, not a dialog. Only that page may set it.
+        if (url().serialize().starts_with_bytes("about:settings"sv) && GpuSetting::save_from_message(message.to_utf8())) {
+            Core::deferred_invoke([weak_this = make_weak_ptr<TetronView>()] {
+                if (weak_this)
+                    weak_this->alert_closed();
+            });
+            return;
+        }
         m_dialog = TETRON_DIALOG_ALERT;
         tetron_ui_dialog(m_ui, m_id, TETRON_DIALOG_ALERT, message.to_utf8().to_byte_string().characters(), nullptr);
     };
