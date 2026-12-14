@@ -11,6 +11,7 @@
 #include <LibWebView/Application.h>
 #include <LibWebView/HistoryStore.h>
 
+#include "GpuSetting.h"
 #include "Browser.h"
 #include "History.h"
 #include "TetronView.h"
@@ -49,6 +50,9 @@ public:
     // One browser per terminal: a second tetron-ladybird must not hand its
     // URL to a browser running in another terminal.
     virtual bool should_coordinate_browser_process() const override { return false; }
+
+    // The GPU chosen in about:settings; the Compositor paints on it.
+    virtual Optional<Gfx::GpuDeviceIdentity> platform_presentation_gpu_device() const override { return GpuSetting::device(); }
 
     // The UI reads page pixels on the CPU. A GPU frame in a tiled layout can
     // not be mapped; a linear one can, so that is the only layout we accept.

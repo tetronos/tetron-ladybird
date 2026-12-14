@@ -78,6 +78,10 @@ target_link_libraries(tetron-ladybird PRIVATE
     Lagom::Web Lagom::WebCommon Lagom::WebView Lagom::Database Lagom::HTTP
     tetron_ui pthread dl m
 )
+# GpuSetting asks Vulkan, loaded at run time, which GPUs there are.
+if (NOT APPLE)
+    target_link_libraries(tetron-ladybird PRIVATE Vulkan::Headers)
+endif()
 
 # Installed next to Ladybird's own layout, which Ladybird finds from the
 # executable's location. Linux: bin/ beside libexec/ (helper processes) and
