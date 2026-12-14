@@ -108,11 +108,11 @@ static ErrorOr<void> save(StringView value)
     return file->write_until_depleted(line.view().bytes());
 }
 
+#if !defined(AK_OS_MACOS)
 // The GPUs Vulkan can use, with what the Compositor identifies each one by.
 static Vector<Gpu> vulkan_gpus()
 {
     Vector<Gpu> gpus;
-#if !defined(AK_OS_MACOS)
     auto* library = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
     if (!library)
         return gpus;
@@ -177,9 +177,9 @@ static Vector<Gpu> vulkan_gpus()
     }
     vkDestroyInstance(instance, nullptr);
     // The library stays loaded: drivers do not all survive being unloaded.
-#endif
     return gpus;
 }
+#endif
 
 bool start()
 {
