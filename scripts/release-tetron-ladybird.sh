@@ -50,7 +50,9 @@ scripts/docker-shell.sh sh -euc '
     # (shared libraries there are picked up below only when something loads them).
     progs=bin/tetron-ladybird
     for f in $prefix/libexec/*; do
-        case $f in *.so*) continue ;; esac
+        # ladybird-camera: camera capture for video calls, of no use in a
+        # terminal, and the only program that needs PipeWire.
+        case $f in *.so*|*/ladybird-camera) continue ;; esac
         [ -x "$f" ] && progs="$progs libexec/${f##*/}"
     done
     for p in $progs; do cp -L $prefix/$p $tree/$p; done
