@@ -110,8 +110,13 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
         apply_mark_styles();
     };
     on_load_finish = [this](URL::URL const& url) {
-        if (url.serialize().starts_with_bytes("about:settings"sv))
+        if (url.serialize().starts_with_bytes("about:settings"sv)) {
             run_javascript(GpuSetting::settings_script());
+            WebView::Application::the().when_compositor_gpu_device_identity_is_known([weak_this = make_weak_ptr<TetronView>()](auto const& identity) {
+                if (weak_this)
+                    weak_this->run_javascript(GpuSetting::state_script(identity));
+            });
+        }
         mark_moving(1000);
         apply_cell_fonts();
         apply_placeholder_names();
