@@ -1,0 +1,15 @@
+Find in page without dimming the page. tetron-ladybird draws the matches itself, as terminal cells, and reads the current one from its mark color; upstream dims the page and lifts the current match over it, with no option to turn that off.
+
+diff --git a/Services/WebContent/ConnectionFromClient.cpp b/Services/WebContent/ConnectionFromClient.cpp
+index 74b5e4d6a..4e91cbfab 100644
+--- a/Services/WebContent/ConnectionFromClient.cpp
++++ b/Services/WebContent/ConnectionFromClient.cpp
+@@ -3265,7 +3265,7 @@ void ConnectionFromClient::find_in_page(Web::PageId page_id, Utf16String query,
+     if (!page.has_value())
+         return;
+ 
+-    auto result = page->page().find_in_page({ .string = query, .case_sensitivity = case_sensitivity, .dim_page = true });
++    auto result = page->page().find_in_page({ .string = query, .case_sensitivity = case_sensitivity, .dim_page = false });
+     async_did_find_in_page(page_id, result.current_match_index, result.total_match_count);
+ }
+ 

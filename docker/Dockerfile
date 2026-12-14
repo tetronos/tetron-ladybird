@@ -13,7 +13,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
         autoconf autoconf-archive automake build-essential ca-certificates ccache \
         curl fonts-liberation2 git glslang-tools gnupg libdrm-dev libgl1-mesa-dev \
-        libncurses-dev libpulse-dev libtool libwayland-dev libxcb-icccm4-dev \
+        libncurses-dev libpipewire-0.3-dev libpulse-dev libtool libwayland-dev libxcb-icccm4-dev \
         lsb-release nasm ninja-build pkg-config python3-venv qt6-base-dev \
         qt6-positioning-dev qt6-tools-dev-tools qt6-wayland tar unzip wget zip \
     && rm -rf /var/lib/apt/lists/*
@@ -31,6 +31,14 @@ RUN wget -qO- https://apt.kitware.com/keys/kitware-archive-latest.asc | gpg --de
     && echo "deb [signed-by=/usr/share/keyrings/kitware.gpg] https://apt.kitware.com/ubuntu/ noble main" > /etc/apt/sources.list.d/kitware.list \
     && apt-get update && apt-get install -y --no-install-recommends cmake \
     && rm -rf /var/lib/apt/lists/*
+
+# GNU Make 4.4, from source: noble has 4.3, which can not read the jobserver
+# pipe Ladybird's dependency build passes down (libvpx fails to install).
+RUN wget -qO /tmp/make.tar.gz https://ftp.gnu.org/gnu/make/make-4.4.1.tar.gz \
+    && echo "dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3  /tmp/make.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/make.tar.gz -C /tmp && cd /tmp/make-4.4.1 \
+    && ./configure --prefix=/usr/local && make -j"$(nproc)" && make install \
+    && rm -rf /tmp/make.tar.gz /tmp/make-4.4.1
 
 # clang-22 and lld-22 from apt.llvm.org, the compiler Ladybird CI uses.
 RUN wget -qO /usr/share/keyrings/llvm.asc https://apt.llvm.org/llvm-snapshot.gpg.key \
