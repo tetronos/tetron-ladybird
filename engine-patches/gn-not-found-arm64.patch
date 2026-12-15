@@ -1,0 +1,15 @@
+Do not write set(GN None) on arm64 Linux without a system gn. CMake takes None as a path, so the skia port never finds the gn it downloaded and fails with 'Command failed: None gen'.
+
+diff --git a/Meta/ladybird.py b/Meta/ladybird.py
+index e41ce1a61..0bf5317f4 100755
+--- a/Meta/ladybird.py
++++ b/Meta/ladybird.py
+@@ -307,7 +307,7 @@ def configure_skia_jemalloc() -> list[str]:
+         f.writelines(
+             [
+                 f"set(PKGCONFIG {pkg_config})\n",
+-                f"set(GN {gn})\n",
++                f"set(GN {gn})\n" if gn else "",
+                 "\n",
+             ]
+         )
