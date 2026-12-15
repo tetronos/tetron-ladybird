@@ -37,6 +37,7 @@ scripts/ladybird-build.sh > ../engine-<tag>-<arch>.log 2>&1; echo ENGINE_EXIT $?
 ## Known build failures
 
 - `skia`: `Command failed: None gen` (linux-arm64). `ladybird/Meta/CMake/vcpkg/user-variables.cmake` held `set(GN None)`, left by an earlier build in the same tree. CMake takes `None` as a path, and the dependencies are built before the file is written again. `scripts/ladybird-build.sh` now drops that line, and `engine-patches/gn-not-found-arm64.patch` stops it being written.
+- Rust: `could not rename 'component' file ... Directory not empty`, or `the 'cargo' binary ... is not applicable`. Parallel cargo calls installed the new toolchain at the same time. `scripts/ladybird-build.sh` now installs it first. If it is already broken: `scripts/docker-shell.sh rustup toolchain uninstall <channel>` and build again.
 - `libvpx`: `invalid --jobserver-auth`. Needs GNU Make 4.4 (built in `docker/Dockerfile`).
 
 ## Release

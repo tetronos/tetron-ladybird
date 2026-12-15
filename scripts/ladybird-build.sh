@@ -68,6 +68,9 @@ run "
         sed '/^set(GN None)\$/d' \$vars > \$vars.new
         mv \$vars.new \$vars
     fi
+    # The toolchain of rust-toolchain.toml, installed once here: otherwise
+    # parallel cargo calls in the build install it at the same time and break it.
+    rustup toolchain install
     # ladybird.py bootstraps vcpkg, builds third-party dependencies and configures
     # the preset build directory (Build/release), then builds everything.
     python3 Meta/ladybird.py build --preset $preset
