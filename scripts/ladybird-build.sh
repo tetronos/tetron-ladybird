@@ -61,6 +61,13 @@ run "
             printf '%s:BOOL=%s\\n' \$opt \${kv#*=} >> \$bdir/CMakeCache.txt
         fi
     done
+    # A 'set(GN None)' left by an earlier build (arm64 Linux) makes the skia
+    # port fail: dependencies are built before the file is written again.
+    vars=Meta/CMake/vcpkg/user-variables.cmake
+    if [ -f \$vars ]; then
+        sed '/^set(GN None)\$/d' \$vars > \$vars.new
+        mv \$vars.new \$vars
+    fi
     # ladybird.py bootstraps vcpkg, builds third-party dependencies and configures
     # the preset build directory (Build/release), then builds everything.
     python3 Meta/ladybird.py build --preset $preset
