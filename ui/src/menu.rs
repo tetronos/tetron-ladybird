@@ -3,6 +3,7 @@
 //! the arrow keys, Enter and Esc.
 
 use crate::gfx::Color;
+use crate::input::{Key, ALT, CTRL};
 use crate::screen::Screen;
 use crate::output::Cell;
 
@@ -42,6 +43,11 @@ pub enum Action {
     Bookmark,
     /// Open the find bar.
     Find,
+    /// The list of keys, and one key of it: choosing it does what the key does.
+    ShowKeys,
+    Press(char, Key, u32),
+    /// Label the links on screen; true: the pick opens in a background tab.
+    LinkLabels(bool),
     /// Save a screenshot of the whole page to the downloads directory.
     Screenshot,
     /// Show the page's source in $PAGER.
@@ -146,6 +152,8 @@ impl Menu {
             }
             items.push(("Reload".into(), Action::Reload));
             items.push(("Find in page".into(), Action::Find));
+            items.push(("Show link labels".into(), Action::LinkLabels(false)));
+            items.push(("Keyboard shortcuts".into(), Action::ShowKeys));
             items.push(("Save screenshot of page".into(), Action::Screenshot));
             items.push(("View page source".into(), Action::ViewSource));
             items.push(("Bookmark this page".into(), Action::Bookmark));
@@ -157,6 +165,42 @@ impl Menu {
             }
         }
         items
+    }
+
+    /// The list of keys (F1). Each can be chosen, so it is also a menu of what
+    /// the program does. Notes are headings; the last entry is a key, so that
+    /// End scrolls past the notes.
+    pub fn build_keys() -> Vec<(String, Action)> {
+        let none = Key::None;
+        let key = |keys: &str, what: &str, ch, key, mods| (format!("{keys:<10} {what}"), Action::Press(ch, key, mods));
+        let note = |text: &str| (text.to_owned(), Action::Heading);
+        vec![
+            key("Alt+J", "Labels on everything: type one to open it", 'j', none, ALT),
+            key("Alt+K", "The same, links open in background tabs", 'k', none, ALT),
+            note(""),
+            key("Alt+Left", "Back", '\0', Key::Left, ALT),
+            key("Alt+Right", "Forward", '\0', Key::Right, ALT),
+            key("Alt+O", "Home (start page)", 'o', none, ALT),
+            key("Ctrl+R", "Reload", 'r', none, CTRL),
+            key("Ctrl+L", "Edit the address (also F6, Alt+D)", 'l', none, CTRL),
+            key("Alt+Y", "Copy the page address", 'y', none, ALT),
+            key("Ctrl+D", "Bookmark the page, or remove it", 'd', none, CTRL),
+            note(""),
+            key("Alt+N", "Next tab", 'n', none, ALT),
+            key("Alt+P", "Previous tab", 'p', none, ALT),
+            key("Ctrl+T", "New tab", 't', none, CTRL),
+            key("Ctrl+W", "Close tab", 'w', none, CTRL),
+            note(""),
+            key("Ctrl+F", "Find in page", 'f', none, CTRL),
+            key("F3", "Next match (Shift+F3: previous)", '\0', Key::F(3), 0),
+            note(""),
+            note("Tabs too, if your terminal passes these on:"),
+            note("  Ctrl+Tab, Ctrl+PageUp/PageDown, Alt+1..9"),
+            note("macOS: if Alt+N types a character, set the Option"),
+            note("  key to Esc+ or Meta in the terminal's settings."),
+            note(""),
+            key("Ctrl+Q", "Quit", 'q', none, CTRL),
+        ]
     }
 
     /// The entries for a right click on the address field: the URL, plain or

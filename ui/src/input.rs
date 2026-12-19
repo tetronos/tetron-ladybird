@@ -239,6 +239,17 @@ fn xterm_mods(param: u32) -> u32 {
     mods
 }
 
+/// A key given by its code point, with modifiers.
+fn coded_key(code: u32, mods: u32) -> Option<Input> {
+    Some(match code {
+        9 => key(Key::Tab, mods),
+        13 => key(Key::Enter, mods),
+        27 => key(Key::Escape, mods),
+        8 | 127 => key(Key::Backspace, mods),
+        _ => Input::Key { ch: char::from_u32(code).filter(|c| !c.is_control())?, key: Key::None, mods },
+    })
+}
+
 /// CSI: ESC [ then parameter bytes 0x30..0x3f, intermediates, a final byte 0x40..0x7e.
 fn parse_csi(b: &[u8]) -> Step {
     let Some(end) = b[2..].iter().position(|&c| (0x40..=0x7e).contains(&c)) else {
@@ -261,7 +272,8 @@ fn parse_csi(b: &[u8]) -> Step {
     let params: Vec<u32> = std::str::from_utf8(params_raw)
         .unwrap_or("")
         .split(';')
-        .map(|p| p.parse().unwrap_or(0))
+        // (A parameter may have parts after a colon; the first is the value.)
+        .map(|p| p.split(':').next().unwrap_or("").parse().unwrap_or(0))
         .collect();
     let mods = xterm_mods(params.get(1).copied().unwrap_or(1));
 
@@ -270,6 +282,9 @@ fn parse_csi(b: &[u8]) -> Step {
         b'Z' => return Step::Event(len, key(Key::Tab, SHIFT)),
         b'I' => return Step::Event(len, Input::Focus(true)),
         b'O' => return Step::Event(len, Input::Focus(false)),
+        // ESC [ code ; modifiers u: keys that have no older sequence, such as
+        // Ctrl+Tab (kitty, Ghostty and others).
+        b'u' => return coded_key(params.first().copied().unwrap_or(0), mods).map_or(Step::Skip(len), |event| Step::Event(len, event)),
         b'~' => match params.first().copied().unwrap_or(0) {
             1 | 7 => Some(Key::Home),
             4 | 8 => Some(Key::End),
@@ -290,6 +305,8 @@ fn parse_csi(b: &[u8]) -> Step {
             13 => Some(Key::F(3)),
             14 => Some(Key::F(4)),
             200 => return Step::PasteStart(len),
+            // xterm's modifyOtherKeys: ESC [ 27 ; modifiers ; code ~
+            27 => return coded_key(params.get(2).copied().unwrap_or(0), mods).map_or(Step::Skip(len), |event| Step::Event(len, event)),
             _ => None,
         },
         _ => None,
@@ -398,6 +415,14 @@ mod tests {
         ]);
         assert_eq!(p(b"\x1b[Z"), [key(Key::Tab, SHIFT)]);
         assert_eq!(p(b"\x1bOP\x1b[17~\x1b[24~"), [key(Key::F(1), 0), key(Key::F(6), 0), key(Key::F(12), 0)]);
+    }
+
+    #[test]
+    fn keys_given_by_their_code() {
+        assert_eq!(p(b"\x1b[9;5u\x1b[9;6u"), [key(Key::Tab, CTRL), key(Key::Tab, CTRL | SHIFT)]);
+        assert_eq!(p(b"\x1b[27;5;9~"), [key(Key::Tab, CTRL)]);
+        assert_eq!(p(b"\x1b[106;3u\x1b[106:74;3:1u"), [ch('j', ALT), ch('j', ALT)]);
+        assert_eq!(p(b"\x1b[0u"), []);
     }
 
     #[test]

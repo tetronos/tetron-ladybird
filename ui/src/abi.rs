@@ -74,6 +74,8 @@ enum Event {
     TabClosed(u32),
     ContextMenu(u32, i32, i32, crate::menu::Target),
     Hover(Option<String>),
+    /// What can be clicked on screen, for link labels: tab, targets.
+    Links(u32, Vec<crate::links::Target>),
     Notice(String),
     /// Text the page copied (Ctrl+C, a script): onto the clipboard by OSC 52.
     Copy(String),
@@ -221,8 +223,11 @@ pub extern "C" fn tetron_ui_cli(argc: c_int, argv: *const *const c_char) -> c_in
              --search WORDS             print DuckDuckGo results with their links, and exit\n  \
              -V, --version              print the version\n  \
              -h, --help                 this help\n\n\
-             Keys: Ctrl+L address, Ctrl+T new tab, Ctrl+W close tab, Ctrl+PageUp/PageDown tabs,\n\
+             Keys: Ctrl+L address, Ctrl+T new tab, Ctrl+W close tab,\n\
              Ctrl+D bookmark, Alt+Left/Right back/forward, Ctrl+R reload, Ctrl+Q quit.\n\
+             Alt+J labels everything on screen (links, buttons, fields, tabs): type a label to open it;\n\
+             Alt+K the same, links in a background tab. Alt+N/Alt+P next/previous tab, Alt+O home,\n\
+             Alt+Y copy the address, F1 all keys.\n\
              Mouse: everything has a button; right click for the menu (on the address field: copy the\n\
              address, plain or as a Markdown link), middle click opens a link in a new tab.\n\
              In the address field Ctrl+C copies and Ctrl+X cuts."
@@ -416,6 +421,7 @@ pub extern "C" fn tetron_ui_start(terminal_fd: c_int, wake_fd: c_int, argc: c_in
                     Event::TabClosed(tab) => app.tab_closed(tab),
                     Event::ContextMenu(tab, x, y, target) => app.context_menu(tab, x, y, target),
                     Event::Hover(url) => app.set_hovered_link(url),
+                    Event::Links(tab, targets) => app.set_links(tab, targets),
                     Event::Notice(text) => app.set_notice(text),
                     Event::Copy(text) => app.copy(text),
                     Event::Find(tab, current, total) => app.set_find_result(tab, current, total),
@@ -553,6 +559,23 @@ pub extern "C" fn tetron_ui_page_media(ptr: *mut TetronUi, tab: u32, rects: *con
     let rects = if rects.is_null() || count == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(rects, count as usize) } };
     let media = rects.iter().map(|r| crate::images::MediaRect { id: r.id, kind: r.kind, x: r.x, y: r.y, w: r.w, h: r.h }).collect();
     send(ui, Event::Media(tab, media));
+}
+
+#[repr(C)]
+pub struct CLink {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    url: *const c_char,
+}
+
+#[no_mangle]
+pub extern "C" fn tetron_ui_links(ptr: *mut TetronUi, tab: u32, links: *const CLink, count: u32) {
+    let Some(ui) = ui(ptr) else { return };
+    let links = if links.is_null() || count == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(links, count as usize) } };
+    let targets = links.iter().map(|l| crate::links::Target { x: l.x, y: l.y, w: l.w, h: l.h, url: str_arg(l.url) }).collect();
+    send(ui, Event::Links(tab, targets));
 }
 
 #[no_mangle]

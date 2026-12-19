@@ -76,6 +76,10 @@ private:
     // The page source for the pager (TETRON_MSG_SOURCE).
     void request_source();
     bool take_source(WebView::DebuggerValue const&);
+    // Link labels (TETRON_MSG_LINKS, TETRON_MSG_LINK_CLICK).
+    void request_links();
+    void request_link_click(i32 index);
+    bool take_links(WebView::DebuggerValue const&);
     void send_media();
     void deliver_when_ready();
 

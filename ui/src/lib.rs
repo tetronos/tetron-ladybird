@@ -11,6 +11,7 @@ pub mod find;
 pub mod gfx;
 pub mod images;
 pub mod input;
+pub mod links;
 pub mod menu;
 pub mod output;
 pub mod pager;
