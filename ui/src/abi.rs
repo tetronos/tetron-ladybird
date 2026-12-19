@@ -358,8 +358,12 @@ pub extern "C" fn tetron_ui_start(terminal_fd: c_int, wake_fd: c_int, argc: c_in
     // thread polls instead of blocking in read(), and reads nothing then.
     let input_paused = Arc::new(AtomicBool::new(false));
     let paused = input_paused.clone();
+    let typed_ahead = term.take_typed_ahead();
     thread::spawn(move || {
         let mut parser = Parser::new();
+        if !typed_ahead.is_empty() {
+            let _ = input_sender.send(Event::Input(parser.parse(&typed_ahead)));
+        }
         let mut buf = [0u8; 4096];
         let mut stdin = std::io::stdin();
         loop {

@@ -18,6 +18,8 @@ const MODES: [u32; 5] = [1049, 1003, 1006, 2004, 1004];
 pub struct Term {
     fd: RawFd,
     saved: Option<libc::termios>,
+    /// What the user typed while the probe waited for its answer.
+    typed_ahead: std::cell::RefCell<Vec<u8>>,
 }
 
 /// Terminal size: cells, and pixels when the terminal reports them (0 if not).
@@ -93,10 +95,34 @@ fn kitty_reply_ok(reply: &[u8]) -> bool {
     has(b"\x1b_G") && has(b";OK")
 }
 
+/// What is left of the probe's input without the terminal's answers (a Kitty
+/// graphics reply, ESC _G to ESC \, and device attributes, ESC [ ? to c): keys.
+fn typed_in(reply: &[u8]) -> Vec<u8> {
+    let mut typed = Vec::new();
+    let mut rest = reply;
+    while !rest.is_empty() {
+        let end = |start: &[u8], end: &[u8]| {
+            rest.starts_with(start).then(|| rest.windows(end.len()).position(|w| w == end).map_or(rest.len(), |at| at + end.len()))
+        };
+        if let Some(n) = end(b"\x1b_G", b"\x1b\\").or_else(|| end(b"\x1b[?", b"c")) {
+            rest = &rest[n..];
+        } else {
+            typed.push(rest[0]);
+            rest = &rest[1..];
+        }
+    }
+    typed
+}
+
 impl Term {
+    /// Keys typed during the probe, for the input parser to start with.
+    pub fn take_typed_ahead(&self) -> Vec<u8> {
+        self.typed_ahead.take()
+    }
+
     /// Raw mode plus our modes. The input side is the same terminal: stdin.
     pub fn open(fd: RawFd) -> io::Result<Term> {
-        let mut term = Term { fd, saved: None };
+        let mut term = Term { fd, saved: None, typed_ahead: Default::default() };
         let mut attrs = MaybeUninit::uninit();
         // Save the settings to restore, then switch to raw input.
         unsafe {
@@ -175,6 +201,7 @@ impl Term {
                 }
             }
         }
+        self.typed_ahead.borrow_mut().extend(typed_in(&reply));
         kitty_reply_ok(&reply)
     }
 
@@ -245,6 +272,13 @@ mod tests {
         assert!(known_graphics_terminal("", "xterm-kitty"));
         assert!(!known_graphics_terminal("", "xterm-256color"));
         assert!(!known_graphics_terminal("", "linux"));
+    }
+
+    #[test]
+    fn keys_typed_during_the_probe_are_kept() {
+        assert_eq!(typed_in(b"ca\x1b_Gi=4294967290;OK\x1b\\ts\x1b[?62;22c!"), b"cats!");
+        assert_eq!(typed_in(b"\x1b[A\x1bj"), b"\x1b[A\x1bj", "keys that are sequences too");
+        assert_eq!(typed_in(b"\x1b[?62;22c"), b"");
     }
 
     #[test]
