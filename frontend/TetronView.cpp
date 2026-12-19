@@ -141,7 +141,7 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
         deliver_when_ready();
     };
     on_received_js_console_result = [this](WebView::DebuggerValue result) {
-        if (!take_source(result))
+        if (!take_source(result) && !take_links(result))
             take_media(result);
     };
     on_accessibility_tree_changed = [this](u64 base_sequence, u64 sequence, WebView::EncodedAccessibilityTreeDelta encoded) {
@@ -497,6 +497,127 @@ bool TetronView::take_source(WebView::DebuggerValue const& result)
         return false;
     auto source = ByteString { text.bytes_as_string_view().substring_view(marker.length()) };
     tetron_ui_source(m_ui, m_id, source.characters());
+    return true;
+}
+
+// What can be clicked on screen, for link labels: links, buttons, form fields
+// and elements the page gave such a role or a click handler attribute, also in
+// open shadow trees and in frames the page can reach. R is the device pixel
+// ratio. The answer has a line "x,y,w,h,url" for each, in device pixels.
+//
+// An element counts if a click reaches it: point() looks for a device pixel
+// (clicks are sent in whole ones) where the element, or something in it, is on
+// top, in its document and in those its frame is in. That leaves out what is
+// covered, hidden or scrolled away. Only one label for a link with a button in
+// it, and none for a box with a tabindex around other links.
+//
+// The elements stay in document.__tetronLinks until the next list. A pick looks
+// for the point again (link_click_script), so that a page that moved meanwhile
+// is clicked at the right place, or not at all.
+static constexpr StringView links_script = R"~~~((R=>{const out=[],list=[];document.__tetronLinks=list;
+const strong='a[href],button,input:not([type=hidden]),select,textarea,summary,[contenteditable=""],[contenteditable=true],'+
+['button','link','tab','menuitem','menuitemcheckbox','menuitemradio','checkbox','radio','switch','option','combobox','textbox','searchbox'].map(r=>'[role='+r+']').join(',');
+const weak='label,[onclick],[tabindex]:not([tabindex="-1"])';
+const inside=(h,e)=>{for(;h;h=h.assignedSlot||h.parentNode||h.host)if(h===e)return true;return false};
+const place=c=>{if(!c.frame)return [0,0,[0,0,innerWidth,innerHeight]];
+const [X,Y,k]=place(c.parent),f=c.frame,r=f.getBoundingClientRect(),s=c.parent.doc.defaultView.getComputedStyle(f),p=v=>parseFloat(v)||0;
+const x=X+r.left+f.clientLeft+p(s.paddingLeft),y=Y+r.top+f.clientTop+p(s.paddingTop),w=c.doc.defaultView;
+return [x,y,[Math.max(x,k[0]),Math.max(y,k[1]),Math.min(x+w.innerWidth,k[2]),Math.min(y+w.innerHeight,k[3])]]};
+const reaches=(c,x,y)=>{for(;c.frame;c=c.parent){const [X,Y]=place(c.parent);if(c.parent.root.elementFromPoint(x-X,y-Y)!==c.frame)return false}return true};
+const point=(c,e,at)=>{const [X,Y,k]=at||place(c),find=rects=>{for(const r of rects){
+const l=Math.max(r.left+X,k[0]),t=Math.max(r.top+Y,k[1]),q=Math.min(r.right+X,k[2]),b=Math.min(r.bottom+Y,k[3]);
+const x0=Math.ceil(l*R),x1=Math.ceil(q*R)-1,y0=Math.ceil(t*R),y1=Math.ceil(b*R)-1;if(x1<x0||y1<y0)continue;
+const x=(x0+x1)>>1,y=(y0+y1)>>1;
+for(const [a,o] of [[x,y],[x0,y],[x1,y],[x,y0],[x,y1]]){const h=c.root.elementFromPoint(a/R-X,o/R-Y);
+if(h&&inside(h,e)&&reaches(c,a/R,o/R))return {x:a,y:o,box:[l*R,t*R,(q-l)*R,(b-t)*R].map(Math.round)}}}return null};
+return find(e.getClientRects())||find([...e.querySelectorAll('img,svg,video,canvas')].slice(0,4).map(i=>i.getBoundingClientRect()))};
+const scan=c=>{const at=place(c);for(const e of c.root.querySelectorAll('*')){if(list.length>=1000)return;
+if(e.shadowRoot)scan({...c,root:e.shadowRoot});
+const t=e.localName;if(t==='iframe'||t==='frame'){let d=null;try{d=e.contentDocument}catch(x){}
+if(d&&d.defaultView)scan({doc:d,root:d,frame:e,parent:c});continue}
+const s=e.matches(strong);if(!s&&!e.matches(weak)||e.disabled||e.getAttribute('aria-disabled')==='true')continue;
+if(e.parentElement&&e.parentElement.closest('a[href],button'))continue;
+if(t==='label'){if(!e.control||point(c,e.control,at))continue}else if(!s&&e.querySelector(strong))continue;
+const p=point(c,e,at);if(!p)continue;
+const own=c.doc.defaultView.location.protocol,web=typeof e.href==='string'&&t==='a'&&(/^https?:$/.test(e.protocol)||e.protocol==='file:'&&own==='file:');
+list.push(()=>e.isConnected?point(c,e):null);out.push(p.box.join(',')+','+(web?e.href:''))}};
+scan({doc:document,root:document});
+return '\u0001tetron-links\n'+out.join('\n')})~~~"sv;
+
+static constexpr StringView link_click_script = R"~~~((i=>{const l=document.__tetronLinks,p=l&&l[i]&&l[i]();
+return '\u0001tetron-link-point\n'+(p?p.x+','+p.y:'')})~~~"sv;
+
+void TetronView::request_links()
+{
+    js_console_input(MUST(String::formatted("{})({})", links_script, m_device_pixel_ratio)));
+}
+
+void TetronView::request_link_click(i32 index)
+{
+    js_console_input(MUST(String::formatted("{})({})", link_click_script, index)));
+}
+
+// The page's answer to either script. False: it is for another one.
+bool TetronView::take_links(WebView::DebuggerValue const& result)
+{
+    if (result.type != WebView::DebuggerValueType::String)
+        return false;
+    auto text = result.text.to_utf8();
+    auto answer = text.bytes_as_string_view();
+    auto links_marker = "\x01tetron-links\n"sv;
+    auto point_marker = "\x01tetron-link-point\n"sv;
+
+    if (answer.starts_with(links_marker)) {
+        Vector<ByteString> urls;
+        Vector<tetron_link> links;
+        for (auto line : answer.substring_view(links_marker.length()).split_view('\n')) {
+            // Four numbers; the rest is the address, which may have commas.
+            i32 box[4] {};
+            bool valid = true;
+            for (auto& number : box) {
+                auto comma = line.find(',');
+                auto value = comma.has_value() ? line.substring_view(0, *comma).to_number<i32>() : Optional<i32> {};
+                if (!value.has_value()) {
+                    valid = false;
+                    break;
+                }
+                number = *value;
+                line = line.substring_view(*comma + 1);
+            }
+            if (!valid)
+                continue;
+            urls.append(line);
+            links.append({ box[0], box[1], box[2], box[3], nullptr });
+        }
+        // The addresses are all appended first: the vector may move them.
+        for (size_t i = 0; i < links.size(); ++i)
+            links[i].url = urls[i].is_empty() ? nullptr : urls[i].characters();
+        tetron_ui_links(m_ui, m_id, links.data(), links.size());
+        return true;
+    }
+
+    if (!answer.starts_with(point_marker))
+        return false;
+    auto parts = answer.substring_view(point_marker.length()).split_view(',');
+    auto x = parts.size() == 2 ? parts[0].to_number<i32>() : Optional<i32> {};
+    auto y = parts.size() == 2 ? parts[1].to_number<i32>() : Optional<i32> {};
+    if (!x.has_value() || !y.has_value()) {
+        tetron_ui_notice(m_ui, "that link is no longer there");
+        return true;
+    }
+    // A click as the mouse makes it: the page can not tell them apart.
+    if (m_active) {
+        tetron_msg msg {};
+        msg.x = *x;
+        msg.y = *y;
+        msg.kind = TETRON_MSG_MOUSE_MOVE;
+        handle_message(msg);
+        msg.a = TETRON_BUTTON_LEFT;
+        msg.kind = TETRON_MSG_MOUSE_DOWN;
+        handle_message(msg);
+        msg.kind = TETRON_MSG_MOUSE_UP;
+        handle_message(msg);
+    }
     return true;
 }
 
@@ -1541,6 +1662,12 @@ void TetronView::handle_message(tetron_msg const& msg)
         break;
     case TETRON_MSG_SOURCE:
         request_source();
+        break;
+    case TETRON_MSG_LINKS:
+        request_links();
+        break;
+    case TETRON_MSG_LINK_CLICK:
+        request_link_click(msg.a);
         break;
     case TETRON_MSG_FIND:
         // Each step scrolls the current match into view.

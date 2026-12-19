@@ -57,6 +57,8 @@ enum tetron_msg_kind {
     TETRON_MSG_SOURCE = 23,    /* the page source, for the pager: answered with tetron_ui_source; tab */
     TETRON_MSG_SEARCH = 25,    /* text = words to search for in a new foreground tab, never taken as an address */
     TETRON_MSG_SUGGEST = 24,   /* address field typed: a = query id, text = the text (empty: none); answered with tetron_ui_suggestions */
+    TETRON_MSG_LINKS = 26,     /* link labels: list what can be clicked on screen, answered with tetron_ui_links; tab */
+    TETRON_MSG_LINK_CLICK = 27, /* a = index in the last tetron_ui_links list: click it, where it is now; tab */
 };
 
 /* Find in page. The engine answers each step with tetron_ui_find_result. */
@@ -173,6 +175,15 @@ void tetron_ui_page_state(tetron_ui*, uint32_t tab, char const* url, char const*
 
 /* The link under the mouse, or NULL when none. */
 void tetron_ui_hovered_link(tetron_ui*, uint32_t tab, char const* url);
+
+/* What can be clicked on screen (links, buttons, fields), in answer to
+ * TETRON_MSG_LINKS. The box is in page device pixels, cut to what shows; url is
+ * NULL unless it is a link that can open in another tab. Copied. */
+typedef struct {
+    int32_t x, y, w, h;
+    char const* url;
+} tetron_link;
+void tetron_ui_links(tetron_ui*, uint32_t tab, tetron_link const* links, uint32_t count);
 
 /* One character of page text: where it is drawn, as the engine laid it out. */
 typedef struct {

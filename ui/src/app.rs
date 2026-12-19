@@ -19,6 +19,7 @@ use crate::files;
 use crate::find;
 use crate::menu::{self, Action, Menu, SelectItem, Target};
 use crate::images::MediaRect;
+use crate::links;
 use crate::screen::{Frame, Screen, TextChar, CELL_H, CELL_W};
 use crate::suggest::{self, Suggestion};
 use crate::term::{Graphics, TermSize};
@@ -61,6 +62,8 @@ pub mod kind {
     pub const SOURCE: u32 = 23;
     pub const SUGGEST: u32 = 24;
     pub const SEARCH: u32 = 25;
+    pub const LINKS: u32 = 26;
+    pub const LINK_CLICK: u32 = 27;
 }
 
 /// TETRON_MSG_FIND's a: search for the text, the next or previous match, end.
@@ -103,6 +106,16 @@ const TAB_BG: Color = Color::new(232, 232, 232);
 const TAB_FG: Color = Color::new(90, 90, 90);
 const TAB_ACTIVE_BG: Color = Color::new(165, 165, 165);
 const TAB_ACTIVE_FG: Color = Color::new(0, 0, 0);
+
+/// Link labels: dark on yellow, as other browsers' link hint extensions; the
+/// letters typed already are muted.
+const LABEL_BG: Color = Color::new(255, 214, 70);
+/// For a label that touches the one before it, or the two would read as one.
+const LABEL_BG_NEXT: Color = Color::new(255, 165, 60);
+const LABEL_FG: Color = Color::new(20, 20, 20);
+const LABEL_TYPED_FG: Color = Color::new(160, 125, 20);
+/// How long the page may take to list its links.
+const LINKS_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// What a top bar button does.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -223,6 +236,17 @@ struct Dialog {
     hint: String,
 }
 
+/// Link labels, from Alt+J or Alt+K until a pick or Esc. The engine is asked
+/// first: `shown` is None until its answer, and letters typed meanwhile wait
+/// in `typed`, so typing a known label fast does not send them to the page.
+struct Links {
+    background: bool,
+    asked: Instant,
+    typed: String,
+    /// The targets, their labels, and the cells those start at (page rows).
+    shown: Option<(Vec<links::Target>, Vec<String>, Vec<(u32, u32)>)>,
+}
+
 const DIALOG_BG: Color = Color::new(240, 240, 240);
 const DIALOG_BORDER: Color = Color::new(120, 120, 120);
 
@@ -274,6 +298,12 @@ pub struct App {
     outbox: Vec<Msg>,
     /// The right-click menu, while open.
     menu: Option<Menu>,
+    /// Link labels, while open or asked for.
+    links: Option<Links>,
+    /// Where the last render drew the page's labels (see `draw_link_labels`).
+    label_cells: Vec<(u32, u32, u32, usize)>,
+    /// A press closed the labels: its drag and release are not for the page.
+    press_taken: bool,
     /// The tab whose <select> list the menu is: it gets an answer however
     /// the menu closes.
     select_tab: Option<u32>,
@@ -322,6 +352,9 @@ impl App {
             buttons: Vec::new(),
             outbox: Vec::new(),
             menu: None,
+            links: None,
+            label_cells: Vec::new(),
+            press_taken: false,
             select_tab: None,
             dialogs: Vec::new(),
             bookmarks: Bookmarks::default(),
@@ -375,6 +408,7 @@ impl App {
         // Find is per page: the bar closes with the tab it searched.
         self.close_find();
         self.close_menu();
+        self.links = None;
         self.active = tab;
         // The new tab's frame and text come next; do not show the old ones.
         self.frame = None;
@@ -555,6 +589,7 @@ impl App {
 
     pub fn resize(&mut self, size: TermSize) {
         self.size = size;
+        self.links = None;
         self.send(Msg { kind: kind::RESIZE, ..Default::default() });
     }
 
@@ -577,6 +612,10 @@ impl App {
     }
 
     pub fn set_page_state(&mut self, tab: u32, url: String, title: String, loading: bool, back: bool, forward: bool) {
+        // Another page: the labels were for the one before.
+        if tab == self.active && (self.page().url != url || (loading && !self.page().loading)) {
+            self.links = None;
+        }
         if let Some(page) = self.page_of(tab) {
             page.url = url;
             page.title = title;
@@ -612,6 +651,7 @@ impl App {
         let col = (x.max(0) as u32) / px_w;
         let row = (y.max(0) as u32) / px_h + PAGE_TOP;
         self.close_menu();
+        self.links = None;
         self.menu = Some(Menu::new(items, col + 1, row + 1, self.size.cols, self.size.rows - 1, PAGE_TOP));
     }
 
@@ -623,6 +663,7 @@ impl App {
             return;
         }
         self.close_menu();
+        self.links = None;
         let (px_w, px_h) = self.cell_px();
         let col = (x.max(0) as u32) / px_w;
         let row = (y.max(0) as u32).div_ceil(px_h) + PAGE_TOP;
@@ -652,6 +693,7 @@ impl App {
         self.dialogs.push(Dialog { tab, kind, message, editor, hint: String::new() });
         if tab == self.active {
             self.close_menu();
+            self.links = None;
             self.editor = None;
             if let Some(find) = self.find.as_mut() {
                 find.focused = false;
@@ -743,6 +785,9 @@ impl App {
             Action::Media(a) => self.send(Msg { kind: kind::MEDIA, a, ..Default::default() }),
             Action::Bookmark => self.bookmark_page(),
             Action::Find => self.open_find(),
+            Action::ShowKeys => self.show_keys(),
+            Action::Press(ch, key, mods) => self.key(ch, key, mods),
+            Action::LinkLabels(background) => self.toggle_links(background),
             Action::Screenshot => {
                 self.set_notice("taking a screenshot".into());
                 self.send(Msg { kind: kind::SCREENSHOT, ..Default::default() });
@@ -912,6 +957,203 @@ impl App {
         }
     }
 
+    /// Alt+J (Alt+K: `background`): ask the engine for what can be clicked on
+    /// screen. The same key again closes the labels; the other one switches.
+    fn toggle_links(&mut self, background: bool) {
+        if self.links.take().is_some_and(|l| l.background == background) {
+            return;
+        }
+        // The keys go to the labels, not to a field of ours.
+        self.editor = None;
+        self.suggest = None;
+        if let Some(find) = self.find.as_mut() {
+            find.focused = false;
+        }
+        self.links = Some(Links { background, asked: Instant::now(), typed: String::new(), shown: None });
+        self.send(Msg { kind: kind::LINKS, ..Default::default() });
+    }
+
+    /// The engine's answer: what can be clicked on screen (tetron_ui_links).
+    pub fn set_links(&mut self, tab: u32, targets: Vec<links::Target>) {
+        if tab != self.active {
+            return;
+        }
+        if self.links.as_ref().is_none_or(|l| l.shown.is_some()) {
+            return;
+        }
+        let labels = links::labels(targets.len());
+        let cells = links::place(&targets, &labels, &self.text, self.cell_px(), self.size.cols, self.page_rows());
+        let Some(open) = self.links.as_mut() else { return };
+        open.shown = Some((targets, labels, cells));
+        // Letters typed before the answer came.
+        for c in std::mem::take(&mut open.typed).chars() {
+            self.type_label(c);
+        }
+    }
+
+    /// One more letter of a label; the last one picks its target.
+    fn type_label(&mut self, letter: char) {
+        // The bar's labels are one letter and no start of a page's label: they
+        // work before the page has answered, or if it never does.
+        let button = self.bar_labels().into_iter().find(|b| b.2 == letter).map(|b| b.3);
+        let Some(open) = self.links.as_mut() else { return };
+        if let Some(button) = button.filter(|_| open.typed.is_empty()) {
+            self.links = None;
+            self.press(button);
+            return;
+        }
+        open.typed.push(letter);
+        let Some((_, labels, _)) = &open.shown else {
+            if open.asked.elapsed() > LINKS_TIMEOUT {
+                self.links = None;
+                self.set_notice("no labels on the page: it does not answer".into());
+            }
+            return;
+        };
+        match links::find(labels, &open.typed) {
+            links::Match::Partial => (),
+            // A letter no label goes on with: as if not typed.
+            links::Match::Nothing => {
+                open.typed.pop();
+            }
+            links::Match::Picked(i) => self.pick_link(i),
+        }
+    }
+
+    /// Open or focus target `i`, and close the labels. A background tab needs
+    /// an address; a button or a field is clicked with either key.
+    fn pick_link(&mut self, i: usize) {
+        let Some(open) = self.links.take() else { return };
+        let Some(target) = open.shown.and_then(|(targets, _, _)| targets.into_iter().nth(i)) else { return };
+        self.send(match target.url.filter(|_| open.background) {
+            Some(url) => Msg { kind: kind::NEW_TAB, a: 1, text: Some(url), ..Default::default() },
+            None => Msg { kind: kind::LINK_CLICK, a: i as i32, ..Default::default() },
+        });
+    }
+
+    /// Keys while labels are open (or asked for). False: not for the labels,
+    /// which are then closed (a shortcut, or a key that scrolls the page).
+    fn links_key(&mut self, ch: char, key: Key, mods: u32) -> bool {
+        let Some(open) = self.links.as_mut() else { return false };
+        match key {
+            Key::Escape | Key::Enter => self.links = None,
+            Key::Backspace => {
+                open.typed.pop();
+            }
+            Key::None if mods & !SHIFT == 0 => self.type_label(ch.to_ascii_lowercase()),
+            _ => {
+                self.links = None;
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The labels of the tab strip and the navigation row, while labels are
+    /// open: column, row, the letter (always the same one, so it can be learned:
+    /// Alt+J B is Back), and the button. Tabs have their number. They are drawn
+    /// in the blank cell before the button's sign, from the hit areas of the
+    /// last render.
+    fn bar_labels(&self) -> Vec<(u32, u32, char, Button)> {
+        if self.links.as_ref().is_none_or(|l| !l.typed.is_empty()) {
+            return Vec::new();
+        }
+        let page = self.page();
+        self.buttons
+            .iter()
+            .filter_map(|&(row, start, _, button)| {
+                let (col, letter) = match button {
+                    Button::Tab(tab) => {
+                        let n = self.tabs.iter().position(|(id, _)| *id == tab)? as u32 + 1;
+                        (start, char::from_digit(n, 10)?)
+                    }
+                    Button::CloseTab(tab) if tab == self.active => (start.saturating_sub(1), 'x'),
+                    Button::NewTab => (start, 't'),
+                    Button::Back if page.can_go_back => (start, 'b'),
+                    Button::Forward if page.can_go_forward => (start, 'n'),
+                    Button::ReloadOrStop => (start, 'r'),
+                    Button::Home => (start, 'h'),
+                    Button::Bookmark if page.url != "about:blank" && page.url != self.start_url => (start, 'm'),
+                    Button::EditUrl => (start, 'u'),
+                    _ => return None,
+                };
+                Some((col, row, letter, button))
+            })
+            .collect()
+    }
+
+    /// The list of keys (F1), in the middle of the page.
+    fn show_keys(&mut self) {
+        self.close_menu();
+        self.links = None;
+        let (cols, rows) = (self.size.cols, self.size.rows - 1);
+        let mut menu = Menu::new(Menu::build_keys(), 0, PAGE_TOP, cols, rows, PAGE_TOP);
+        menu.col = cols.saturating_sub(menu.size().0) / 2;
+        self.menu = Some(menu);
+    }
+
+    /// The page's labels: target column, row (of the screen), text, its number,
+    /// and whether the letters typed so far leave it possible.
+    fn link_labels(&self) -> Vec<(u32, u32, &str, usize, bool)> {
+        let Some(open) = &self.links else { return Vec::new() };
+        let Some((_, labels, places)) = &open.shown else { return Vec::new() };
+        let label = |(n, (&(col, row), label)): (usize, (&(u32, u32), &'_ String))| (col, row + PAGE_TOP, n, label.starts_with(&open.typed));
+        places.iter().zip(labels).enumerate().map(label).map(|(col, row, n, possible)| (col, row, labels[n].as_str(), n, possible)).collect()
+    }
+
+    /// Draw the page's labels over the page text, in front of what they are
+    /// for (see `links::make_room`). Labels ruled out by the letters typed
+    /// leave their cells empty, so that the text does not move while typing.
+    /// Returns the cells of each: column, row, width, number.
+    fn draw_link_labels(&self, screen: &Screen, cells: &mut [crate::output::Cell]) -> Vec<(u32, u32, u32, usize)> {
+        let typed = self.links.as_ref().map_or(0, |l| l.typed.len());
+        let mut labels = self.link_labels();
+        labels.sort_by_key(|&(col, row, ..)| (row, col));
+        let mut drawn = Vec::new();
+        for labels in labels.chunk_by(|a, b| a.1 == b.1) {
+            let row = labels[0].1;
+            let start = (row * self.size.cols) as usize;
+            let cells_of_row = &mut cells[start..start + self.size.cols as usize];
+            let kinds: Vec<links::Kind> = cells_of_row
+                .iter()
+                .map(|c| match c.grapheme.as_ref().and_then(|g| g.char.chars().next()) {
+                    None | Some(' ') => links::Kind::Blank,
+                    Some(c) if c.is_alphanumeric() => links::Kind::Word,
+                    Some(_) => links::Kind::Other,
+                })
+                .collect();
+            let widths: Vec<(usize, usize)> = labels.iter().map(|l| (l.0 as usize, l.2.len())).collect();
+            let pieces = links::make_room(&kinds, &widths);
+            // The cells in their new places; a label's get the background of
+            // the next one for now.
+            let old: Vec<_> = cells_of_row.iter_mut().map(|c| (c.grapheme.take(), c.quadrant)).collect();
+            let mut background = old[old.len() - 1].1;
+            for (col, piece) in pieces.iter().enumerate().rev() {
+                if let links::Piece::Cell(from) = piece {
+                    background = old[*from].1;
+                    // (A wide character cut in half by the end of the row goes.)
+                    let cut = |g: &crate::output::Grapheme| col - g.index.min(col) + g.width > pieces.len();
+                    cells_of_row[col].grapheme = old[*from].0.clone().filter(|g| !cut(g));
+                }
+                cells_of_row[col].quadrant = background;
+            }
+            let mut before = (0, LABEL_BG);
+            for (n, &(_, _, label, number, possible)) in labels.iter().enumerate() {
+                let Some(col) = pieces.iter().position(|p| *p == links::Piece::Label(n)).map(|c| c as u32) else { continue };
+                if !possible {
+                    continue;
+                }
+                let text = label.to_uppercase();
+                let bg = if col > 0 && before == (col, LABEL_BG) { LABEL_BG_NEXT } else { LABEL_BG };
+                let width = screen.draw_text(cells, col, row, &text, LABEL_FG, bg, self.size.cols - col);
+                screen.draw_text(cells, col, row, &text[..typed], LABEL_TYPED_FG, bg, self.size.cols - col);
+                before = (col + width, bg);
+                drawn.push((col, row, width, number));
+            }
+        }
+        drawn
+    }
+
     /// Page device pixel position of the middle of a terminal cell.
     fn page_px(&self, col: u32, row: u32) -> (i32, i32) {
         let row = row.saturating_sub(PAGE_TOP);
@@ -926,6 +1168,7 @@ impl App {
     pub fn handle(&mut self, event: Input) {
         match event {
             Input::Key { ch, key, mods } => self.key(ch, key, mods),
+            Input::Paste(_) if self.links.is_some() => self.links = None,
             Input::Paste(text) if self.editor.is_none() && self.active_dialog().is_some() => {
                 if let Some(dialog) = self.active_dialog().filter(|d| dialog::has_field(d.kind)) {
                     text.chars().filter(|c| !c.is_control()).for_each(|c| dialog.editor.insert(c));
@@ -946,8 +1189,10 @@ impl App {
                 }
             }
             Input::Wheel { col, row, dx, dy, mods } => {
-                // The page moves under an open menu (a <select> list): close it.
+                // The page moves under an open menu (a <select> list) or
+                // labels: close them.
                 self.close_menu();
+                self.links = None;
                 if self.in_page(row) {
                     // Ladybird reads wheel deltas in CSS pixels: a cell row is
                     // px_h device pixels, px_h / ratio CSS pixels.
@@ -1061,6 +1306,25 @@ impl App {
         if self.menu_mouse(mouse, button, col, row) {
             return;
         }
+        // A press with labels open: on a label it picks that, elsewhere on the
+        // page it only closes them. The text is not where it was, so the page
+        // would get a click beside what the user sees.
+        if self.press_taken && mouse != MouseKind::Down {
+            self.press_taken = mouse != MouseKind::Up;
+            return;
+        }
+        self.press_taken = false;
+        if mouse == MouseKind::Down && self.links.is_some() {
+            let label = self.label_cells.iter().find(|l| l.1 == row && col >= l.0 && col < l.0 + l.2).map(|l| l.3);
+            if let Some(n) = label {
+                self.pick_link(n);
+            }
+            self.links = None;
+            if self.in_page(row) {
+                self.press_taken = true;
+                return;
+            }
+        }
         // Suggestions: a left click on one goes there.
         if self.editor.is_some() {
             let bottom = self.size.rows - 1;
@@ -1156,6 +1420,17 @@ impl App {
         if self.menu_key(key) {
             return;
         }
+        // Link labels, also from a field of ours or the page's. Not over a
+        // dialog: the page waits for its answer.
+        // (The other two characters are what Option+J and Option+K type on a
+        // Mac with a US keyboard, in terminals that do not send Option as Alt.)
+        if key == Key::None && matches!((ch, mods), ('j' | 'k', ALT) | ('∆' | '˚', 0)) && self.active_dialog().is_none() {
+            self.toggle_links(matches!(ch, 'k' | '˚'));
+            return;
+        }
+        if self.links_key(ch, key, mods) {
+            return;
+        }
         if let Some(editor) = self.editor.as_mut() {
             match key {
                 Key::Enter => {
@@ -1220,13 +1495,25 @@ impl App {
             (Key::None, 'w', CTRL) => self.close_tab(self.active),
             (Key::PageDown, _, CTRL) | (Key::Tab, _, CTRL) => self.cycle_tab(1),
             (Key::PageUp, _, CTRL) => self.cycle_tab(-1),
+            (Key::Tab, _, m) if m == CTRL | SHIFT => self.cycle_tab(-1),
+            // Terminals keep the keys above for their own tabs; not these.
+            (Key::None, 'n', ALT) => self.cycle_tab(1),
+            (Key::None, 'p', ALT) => self.cycle_tab(-1),
+            (Key::None, 'o', ALT) => self.press(Button::Home),
+            (Key::None, 'y', ALT) => {
+                let url = self.page().url.clone();
+                self.run(Action::Copy(url));
+            }
+            (Key::F(1), _, 0) => self.show_keys(),
             (Key::None, c @ '1'..='9', ALT) => {
                 if let Some(&(tab, _)) = self.tabs.get(c as usize - '1' as usize) {
                     self.send(Msg { kind: kind::ACTIVATE_TAB, tab, ..Default::default() });
                 }
             }
-            (Key::Left, _, ALT) => self.press(Button::Back),
-            (Key::Right, _, ALT) => self.press(Button::Forward),
+            // Alt+B and Alt+F are what Ghostty on a Mac sends for Alt+Left and
+            // Alt+Right (word left and right, for shells).
+            (Key::Left, _, ALT) | (Key::None, 'b', ALT) => self.press(Button::Back),
+            (Key::Right, _, ALT) | (Key::None, 'f', ALT) => self.press(Button::Forward),
             // A page with a dialog open gets no keys until it is answered.
             _ if waiting => (),
             _ => self.send(Msg { kind: kind::KEY, a: ch as i32, b: key.abi() as i32, modifiers: mods, ..Default::default() }),
@@ -1308,6 +1595,10 @@ impl App {
         if let Some(frame) = &self.frame {
             screen.draw_frame(&mut cells, frame, PAGE_TOP, self.page_rows());
         }
+        let marks = self.find.as_ref().map_or(Vec::new(), |f| find::matches(&self.text, &f.editor.text()));
+        screen.draw_page_text(&mut cells, &self.text, PAGE_TOP, self.page_rows(), &marks);
+        self.buttons.clear();
+        self.label_cells = self.draw_link_labels(screen, &mut cells);
         // Pictures: only from a frame of the scale they were measured at
         // (a frame from before a resize or zoom has other pixels per cell).
         let (px_w, _) = self.cell_px();
@@ -1322,13 +1613,12 @@ impl App {
                 if let (Some(_), Some(l)) = (&self.editor, &self.suggest) {
                     covers.push((l.col, l.row, l.width, l.height(self.size.rows - 1)));
                 }
+                // A picture under a label is drawn as cells, or it would hide it.
+                covers.extend(self.label_cells.iter().map(|&(col, row, width, _)| (col, row, width, 1)));
                 screen.draw_pictures(frame, &self.media, PAGE_TOP, self.page_rows(), &covers);
             }
             _ => screen.clear_pictures(),
         }
-        let marks = self.find.as_ref().map_or(Vec::new(), |f| find::matches(&self.text, &f.editor.text()));
-        screen.draw_page_text(&mut cells, &self.text, PAGE_TOP, self.page_rows(), &marks);
-        self.buttons.clear();
 
         // Tab strip: each tab its title and a ×, then +.
         screen.fill(&mut cells, 0, 0, cols, TABS_BG);
@@ -1416,6 +1706,11 @@ impl App {
             }
         }
 
+        // The bar's link labels, one cell each in front of the button's sign.
+        for (col, row, letter, _) in self.bar_labels() {
+            screen.draw_text(&mut cells, col, row, &letter.to_uppercase().to_string(), LABEL_FG, LABEL_BG, 1);
+        }
+
         // Status line: the find bar when open, then a recent notice, or the
         // link under the mouse, or the page title.
         let row = self.size.rows - 1;
@@ -1454,7 +1749,10 @@ impl App {
             }
         }
         let room = cols.saturating_sub(x);
-        if let Some((text, _)) = self.notice.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(5)) {
+        if let Some(open) = &self.links {
+            let what = if open.background { "Type a label: opens in a background tab, Esc closes" } else { "Type a label: opens here, Esc closes" };
+            screen.draw_text(&mut cells, x, row, what, NOTICE_FG, STATUS_BG, room);
+        } else if let Some((text, _)) = self.notice.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(5)) {
             screen.draw_text(&mut cells, x, row, text, NOTICE_FG, STATUS_BG, room);
         } else if let Some(link) = &self.page().hovered_link {
             screen.draw_text(&mut cells, x, row, link, STATUS_FG, STATUS_BG, room);
@@ -1585,6 +1883,132 @@ mod tests {
         }
         app.handle(Input::Key { ch: '\0', key: Key::Enter, mods: 0 });
         assert_eq!(app.take_messages(), [Msg { kind: kind::DIALOG, tab: 1, a: 1, text: Some(manifest.into()), ..Default::default() }]);
+    }
+
+    #[test]
+    fn link_labels_pick_a_link() {
+        let mut app = app();
+        let press = |app: &mut App, ch, mods| app.handle(Input::Key { ch, key: Key::None, mods });
+        let asked = Msg { kind: kind::LINKS, ..Default::default() };
+        let click = |a| Msg { kind: kind::LINK_CLICK, a, ..Default::default() };
+        let links = |n: i32| (0..n).map(|i| links::Target { x: 8, y: 4 * i, w: 20, h: 4, url: (i != 1).then(|| format!("https://a/{i}")) }).collect::<Vec<_>>();
+        // Alt+J, a letter: a click on that link. Nothing reaches the page.
+        press(&mut app, 'j', ALT);
+        assert_eq!(app.take_messages(), [asked.clone()]);
+        app.set_links(1, links(3));
+        assert_eq!(app.link_labels()[2], (4, 4, "d", 2, true));
+        press(&mut app, 'z', 0);
+        press(&mut app, 'D', SHIFT);
+        assert_eq!(app.take_messages(), [click(2)]);
+        assert!(app.links.is_none());
+        // Alt+K: a background tab; a button has no address and is clicked.
+        press(&mut app, 'k', ALT);
+        app.set_links(1, links(3));
+        press(&mut app, 'a', 0);
+        press(&mut app, 'k', ALT);
+        app.set_links(1, links(3));
+        press(&mut app, 's', 0);
+        assert_eq!(app.take_messages(), [asked.clone(), Msg { kind: kind::NEW_TAB, a: 1, text: Some("https://a/0".into()), ..Default::default() }, asked.clone(), click(1)]);
+        // Typed before the engine answered: the pick waits for the labels.
+        press(&mut app, 'j', ALT);
+        press(&mut app, 's', 0);
+        assert_eq!(app.take_messages(), [asked.clone()]);
+        app.set_links(1, links(3));
+        assert_eq!(app.take_messages(), [click(1)]);
+        // Two letters: the first narrows, Backspace takes it back.
+        press(&mut app, 'j', ALT);
+        app.set_links(1, links(16));
+        press(&mut app, 'a', 0);
+        assert_eq!(app.link_labels().iter().filter(|l| l.4).count(), 3);
+        app.handle(Input::Key { ch: '\0', key: Key::Backspace, mods: 0 });
+        assert_eq!(app.link_labels().iter().filter(|l| l.4).count(), 16);
+        // Esc closes them, as does the same key; the page gets neither.
+        app.handle(Input::Key { ch: '\0', key: Key::Escape, mods: 0 });
+        press(&mut app, 'j', ALT);
+        press(&mut app, 'j', ALT);
+        assert!(app.links.is_none());
+        assert_eq!(app.take_messages(), [asked.clone(), asked.clone()]);
+        // A late answer does not open them again; a wheel turn closes them.
+        app.set_links(1, links(3));
+        assert!(app.links.is_none());
+        press(&mut app, 'j', ALT);
+        app.set_links(1, links(3));
+        app.handle(Input::Wheel { col: 5, row: 5, dx: 0, dy: 1, mods: 0 });
+        assert!(app.links.is_none());
+    }
+
+    #[test]
+    fn a_click_on_a_label_picks_it_and_elsewhere_only_closes() {
+        let mut app = app();
+        let mut screen = Screen::new(std::fs::File::create("/dev/null").unwrap()).unwrap();
+        for (on_label, want) in [(true, vec![Msg { kind: kind::LINK_CLICK, a: 0, ..Default::default() }]), (false, vec![])] {
+            app.handle(Input::Key { ch: 'j', key: Key::None, mods: ALT });
+            app.set_links(1, vec![links::Target { x: 20, y: 20, w: 20, h: 4, url: None }]);
+            app.render(&mut screen).unwrap();
+            app.take_messages();
+            let (col, row, ..) = app.label_cells[0];
+            let col = if on_label { col } else { col + 5 };
+            for kind in [MouseKind::Down, MouseKind::Move, MouseKind::Up] {
+                app.handle(Input::Mouse { kind, button: input::LEFT, col, row, mods: 0 });
+            }
+            assert!(app.links.is_none());
+            assert_eq!(app.take_messages(), want);
+            app.handle(Input::Mouse { kind: MouseKind::Down, button: input::LEFT, col, row, mods: 0 });
+            app.handle(Input::Mouse { kind: MouseKind::Up, button: input::LEFT, col, row, mods: 0 });
+            assert_eq!(app.take_messages().len(), 2, "the next click is the page's");
+        }
+    }
+
+    #[test]
+    fn labels_reach_the_bar_without_the_pages_answer() {
+        let mut app = app();
+        app.tab_opened(2, false);
+        app.set_page_state(1, "https://example.org/".into(), "Example".into(), false, true, false);
+        let mut screen = Screen::new(std::fs::File::create("/dev/null").unwrap()).unwrap();
+        app.render(&mut screen).unwrap();
+        let mut pick = |label| {
+            app.handle(Input::Key { ch: 'j', key: Key::None, mods: ALT });
+            let letters: String = app.bar_labels().iter().map(|b| b.2).collect();
+            assert_eq!(letters, "1x2tbrhmu", "no Forward: there is no page after this one");
+            assert!(letters.chars().all(|c| !links::LETTERS.contains(c)));
+            app.handle(Input::Key { ch: label, key: Key::None, mods: 0 });
+            let closed = app.links.is_none();
+            (app.take_messages().into_iter().filter(|m| m.kind != kind::LINKS).collect::<Vec<_>>(), closed)
+        };
+        assert_eq!(pick('b'), (vec![Msg { kind: kind::HISTORY, a: -1, ..Default::default() }], true));
+        assert_eq!(pick('2'), (vec![Msg { kind: kind::ACTIVATE_TAB, tab: 2, ..Default::default() }], true));
+        assert_eq!(pick('x'), (vec![Msg { kind: kind::CLOSE_TAB, tab: 1, ..Default::default() }], true));
+        assert_eq!(pick('n'), (vec![], false));
+        app.links = None;
+        app.handle(Input::Key { ch: 'j', key: Key::None, mods: ALT });
+        app.handle(Input::Key { ch: 'u', key: Key::None, mods: 0 });
+        assert!(app.editor.is_some());
+    }
+
+    #[test]
+    fn every_listed_key_does_something() {
+        for (label, action) in Menu::build_keys() {
+            let Action::Press(ch, key, mods) = action else { continue };
+            let mut app = app();
+            app.tab_opened(2, false);
+            app.set_page_state(1, "https://example.org/".into(), "Example".into(), false, true, true);
+            app.handle(Input::Key { ch, key, mods });
+            let sent = app.take_messages();
+            let here = app.links.is_some() || app.editor.is_some() || app.find.is_some() || app.notice.is_some() || app.quit;
+            assert!((here || !sent.is_empty()) && sent.iter().all(|m| m.kind != kind::KEY), "{label}: {sent:?}");
+        }
+    }
+
+    #[test]
+    fn the_list_of_keys_runs_the_chosen_one() {
+        let mut app = app();
+        app.tab_opened(2, false);
+        app.handle(Input::Key { ch: '\0', key: Key::F(1), mods: 0 });
+        let at = app.menu.as_ref().unwrap().items.iter().position(|(l, _)| l.contains("Next tab")).unwrap();
+        app.menu.as_mut().unwrap().select(at);
+        app.handle(Input::Key { ch: '\0', key: Key::Enter, mods: 0 });
+        assert!(app.menu.is_none());
+        assert_eq!(app.take_messages(), [Msg { kind: kind::ACTIVATE_TAB, tab: 2, ..Default::default() }]);
     }
 
     #[test]
