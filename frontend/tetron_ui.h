@@ -214,6 +214,8 @@ enum tetron_text_flag {
      * height give its box, taken as square. The UI replaces the box's pixels
      * with the glyph. */
     TETRON_TEXT_TOGGLE = 64,
+    /* The text cursor of the page is at the start of this character. */
+    TETRON_TEXT_CARET = 128,
 };
 
 /* All visible text of a tab, replacing what was sent before. Copied. */
