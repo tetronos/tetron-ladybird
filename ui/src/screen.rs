@@ -289,7 +289,10 @@ impl Screen {
     ///
     /// `marks`: find in page matches (indices into `text`), drawn black on
     /// yellow; the one with the engine's FIND_MARK pixels under it on orange.
-    pub fn draw_page_text(&self, cells: &mut [Cell], text: &[TextChar], top: u32, rows: u32, marks: &[Vec<usize>]) {
+    ///
+    /// Returns the cell of the page's text cursor (TEXT_CARET), if there is one:
+    /// where its character went, which the characters before it decide.
+    pub fn draw_page_text(&self, cells: &mut [Cell], text: &[TextChar], top: u32, rows: u32, marks: &[Vec<usize>]) -> Option<(u32, u32)> {
         let rows = rows.min(self.rows.saturating_sub(top));
         let (px_w, px_h) = (CELL_W * self.scale, CELL_H * self.scale);
         let at = |col: u32, row: u32| ((top + row) * self.cols + col) as usize;
@@ -351,6 +354,7 @@ impl Screen {
         let mut last: Option<(u32, u32, u32, i32)> = None;
         let mut placed = Vec::with_capacity(text.len());
         let mut placed_spaces = Vec::new();
+        let mut caret = None;
         let mut space_boxes = Vec::new();
         let luma = |c: Color| (c.r as i32 * 299 + c.g as i32 * 587 + c.b as i32 * 114) / 1000;
 
@@ -447,6 +451,9 @@ impl Screen {
             if continues && run_starts.get(&(row, col)).map_or(false, |&other| other != ch.run) {
                 stopped.insert(ch.run);
                 continue;
+            }
+            if ch.flags & TEXT_CARET != 0 && col < self.cols {
+                caret = Some((col, top + row));
             }
             let width = if ch.text == " " { 1 } else { ch.text.width().max(1) as u32 };
             last = Some((ch.run, col + width, row, ch.x));
@@ -570,6 +577,7 @@ impl Screen {
                 left = cell.quadrant.0;
             }
         }
+        caret
     }
 
     /// Write `text` at (`x`, `y`) in `fg` on `bg`, clipped to `max_width` cells.
@@ -816,6 +824,19 @@ mod tests {
     }
 
     /// A radio button's pixels give way to its glyph, on the page's color.
+    #[test]
+    fn the_text_cursor_is_where_its_character_is_drawn() {
+        let mut screen = Screen::new(File::create("/dev/null").unwrap()).unwrap();
+        screen.resize(20, 4);
+        let mut cells = inked(&screen);
+        // Characters a little narrower than a cell: each goes next to the one
+        // before, so the fourth is not in the cell its own x is in (6 / 2).
+        let mut text = vec![ch(2, 4, "a"), ch(3, 4, "b"), ch(5, 4, "c"), ch(6, 4, " ")];
+        assert_eq!(screen.draw_page_text(&mut cells, &text, 0, 4, &[]), None);
+        text[3].flags |= TEXT_CARET;
+        assert_eq!(screen.draw_page_text(&mut cells, &text, 0, 4, &[]), Some((4, 1)));
+    }
+
     #[test]
     fn a_toggle_replaces_its_box_with_its_glyph() {
         let mut screen = Screen::new(File::create("/dev/null").unwrap()).unwrap();

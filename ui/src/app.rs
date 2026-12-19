@@ -20,7 +20,7 @@ use crate::find;
 use crate::menu::{self, Action, Menu, SelectItem, Target};
 use crate::images::MediaRect;
 use crate::links;
-use crate::screen::{Frame, Screen, TextChar, CELL_H, CELL_W, TEXT_CARET};
+use crate::screen::{Frame, Screen, TextChar, CELL_H, CELL_W};
 use crate::suggest::{self, Suggestion};
 use crate::term::{Graphics, TermSize};
 
@@ -1103,16 +1103,6 @@ impl App {
             .collect()
     }
 
-    /// The cell of the page's text cursor: where the character it is at is drawn.
-    fn page_cursor(&self) -> Option<Point> {
-        let c = self.text.iter().find(|c| c.flags & TEXT_CARET != 0)?;
-        let (px_w, px_h) = self.cell_px();
-        let (col, middle) = (c.x.div_euclid(px_w as i32), c.y + c.height / 2);
-        let row = middle.div_euclid(px_h as i32);
-        let shown = col >= 0 && col < self.size.cols as i32 && row >= 0 && row < self.page_rows() as i32;
-        shown.then(|| Point::new(col, row + PAGE_TOP as i32))
-    }
-
     /// The list of keys (F1), in the middle of the page.
     fn show_keys(&mut self) {
         self.close_menu();
@@ -1633,7 +1623,7 @@ impl App {
             screen.draw_frame(&mut cells, frame, PAGE_TOP, self.page_rows());
         }
         let marks = self.find.as_ref().map_or(Vec::new(), |f| find::matches(&self.text, &f.editor.text()));
-        screen.draw_page_text(&mut cells, &self.text, PAGE_TOP, self.page_rows(), &marks);
+        let page_cursor = screen.draw_page_text(&mut cells, &self.text, PAGE_TOP, self.page_rows(), &marks);
         self.buttons.clear();
         self.label_cells = self.draw_link_labels(screen, &mut cells);
         // Pictures: only from a frame of the scale they were measured at
@@ -1805,7 +1795,7 @@ impl App {
         }
         // The page's text cursor, when keys go to the page.
         if cursor.is_none() && self.links.is_none() && self.active_dialog().is_none() {
-            cursor = self.page_cursor();
+            cursor = page_cursor.map(|(col, row)| Point::new(col as i32, row as i32));
         }
         if let Some(menu) = &self.menu {
             menu.draw(screen, &mut cells);
@@ -2055,17 +2045,6 @@ mod tests {
         app.set_search_engine(None);
         assert_eq!(app.editor.as_ref().unwrap().text(), "hi");
         let _ = std::fs::remove_file(start);
-    }
-
-    #[test]
-    fn the_cursor_of_the_page_is_shown() {
-        let mut app = app();
-        let ch = |x, flags| TextChar { x, y: 8, height: 4, text: "x".into(), fg: BAR_FG, bg: None, flags, run: 1 };
-        app.set_text(1, vec![ch(20, 0), ch(22, TEXT_CARET)]);
-        let at = app.page_cursor().unwrap();
-        assert_eq!((at.x, at.y), (11, 2 + PAGE_TOP as i32));
-        app.set_text(1, vec![ch(20, 0)]);
-        assert!(app.page_cursor().is_none());
     }
 
     #[test]
