@@ -252,6 +252,9 @@ ErrorOr<int> dump_page(Main::Arguments const& arguments, tetron_dump const& opti
     view->on_top_level_navigation_commit = [&] { asked_at = 0; };
     view->on_load_finish = [&](URL::URL const& loaded) {
         asked_at = 0;
+        // A profile that offers to trust certificates: nobody is here to answer.
+        if (loaded.serialize() == "about:certificate"sv)
+            return fail("the site's certificate can not be verified"sv);
         if (loaded.serialize() != "about:blank"sv || url->serialize() == "about:blank"sv)
             loaded_at = now_ms();
         if (getenv("TETRON_TRACE"))

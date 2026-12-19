@@ -22,6 +22,7 @@
 #include <LibGfx/SystemTheme.h>
 #include <LibMain/Main.h>
 #include <LibWebView/Profile.h>
+#include <LibWebView/Settings.h>
 #include <LibWebView/URL.h>
 #include <LibWebView/Utilities.h>
 
@@ -101,6 +102,26 @@ static constexpr auto engine_profile = "tetron-ladybird"sv;
 static ByteString profile_dir(ByteString const& root, StringView name)
 {
     return LexicalPath::join(root, "Ladybird"sv, "Profiles"sv, name).string();
+}
+
+// A site whose certificate fails (self-signed, expired, another name) gets a
+// page that says why and asks, instead of an error with no way on: routers and
+// server management pages are often like that. Ladybird has both settings off
+// and writes every setting to Settings.json, so an "off" there is no sign of a
+// choice. They are turned on once per profile, which a file records; turned off
+// in about:settings after that, they stay off.
+static void offer_to_trust_certificates()
+{
+    auto path = LexicalPath::join(WebView::Application::profile().paths().config, "tetron-certificate-offers"sv).string();
+    if (FileSystem::exists(path))
+        return;
+    // No record, no change: otherwise each start would undo the user's choice.
+    auto file = Core::File::open(path, Core::File::OpenMode::Write);
+    if (file.is_error() || file.value()->write_until_depleted("on by default, set once\n"sv.bytes()).is_error())
+        return;
+    auto& settings = WebView::Application::settings();
+    settings.set_config_variable(WebView::ConfigVariableID::OfferToTrustSelfSignedCertificates, true);
+    settings.set_config_variable(WebView::ConfigVariableID::OfferToTrustInvalidCertificates, true);
 }
 
 // Up to 0.15.7 the engine used Ladybird's default profile. On the first start
@@ -222,6 +243,7 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
     Tetron::History::start();
     Tetron::Suggest::start(ui);
     Tetron::SearchEngine::start(ui);
+    offer_to_trust_certificates();
 
     auto theme_path = LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv);
     auto theme = TRY(Gfx::load_system_theme(theme_path.string()));
