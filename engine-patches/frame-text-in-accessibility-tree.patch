@@ -1,0 +1,97 @@
+Put the text of frames in the accessibility tree. tetron-ladybird draws page text from that tree, and upstream lists an iframe or frame there as an empty node, so a page made of frames (the web interface of many BMCs) had no readable text. The document of each frame in the same process now hangs off the node of the frame. Frames of other sites, which run in their own process, stay empty.
+
+diff --git a/Libraries/LibWeb/DOM/AccessibilityTreeNode.cpp b/Libraries/LibWeb/DOM/AccessibilityTreeNode.cpp
+index 313b52167..addb049a4 100644
+--- a/Libraries/LibWeb/DOM/AccessibilityTreeNode.cpp
++++ b/Libraries/LibWeb/DOM/AccessibilityTreeNode.cpp
+@@ -651,6 +651,16 @@ static HTML::HTMLTableElement const* table_of_row(Node const& row)
+     return nullptr;
+ }
+ 
++// Where the viewport of a frame's document is in the viewport of the document the frame is in: at its content box.
++static Gfx::IntPoint frame_viewport_origin(Element const& frame)
++{
++    Layout::ForcedReadScope read { frame.document() };
++    auto const* layout_node = frame.layout_node(read);
++    if (!layout_node)
++        return {};
++    return Painting::rect_to_viewport(*layout_node, Painting::absolute_rect(*layout_node), Layout::RustFFI::ViewportSpace::LayoutViewport).location().to_type<int>();
++}
++
+ static bool should_skip_child_in_node_data(AccessibilityTreeNode const& child)
+ {
+     if (child.value()->is_uninteresting_whitespace_node())
+@@ -682,14 +692,26 @@ void AccessibilityTreeNode::serialize_tree_as_node_data(Vector<WebView::Accessib
+         auto node_parent_id = pending_parent_ids.take_last();
+         auto node_parent_origin = pending_parent_origins.take_last();
+         Gfx::IntPoint origin;
+-        auto id = node->serialize_node_as_node_data(out, document, read, node_parent_id, node_parent_origin, origin, tracker);
++        // The node of a frame's document reads that document, not the one the tree is for.
++        auto const& node_document = node->value()->document();
++        i64 id = 0;
++        if (&node_document == &document) {
++            id = node->serialize_node_as_node_data(out, document, read, node_parent_id, node_parent_origin, origin, tracker);
++        } else {
++            Layout::ForcedReadScope frame_read { node_document };
++            id = node->serialize_node_as_node_data(out, node_document, frame_read, node_parent_id, node_parent_origin, origin, tracker);
++        }
+         auto children = node->children();
+         for (size_t i = children.size(); i > 0; --i) {
+             if (should_skip_child_in_node_data(*children[i - 1]))
+                 continue;
+             pending_nodes.append(*children[i - 1]);
+             pending_parent_ids.append(id);
+-            pending_parent_origins.append(origin);
++            // The bounds in a frame's document are relative to its own viewport.
++            if (&children[i - 1]->value()->document() != &node_document)
++                pending_parent_origins.append(origin - frame_viewport_origin(static_cast<Element const&>(*node->value())));
++            else
++                pending_parent_origins.append(origin);
+         }
+     }
+ }
+diff --git a/Libraries/LibWeb/DOM/Document.cpp b/Libraries/LibWeb/DOM/Document.cpp
+index 2ebeb1828..a0c6b36dd 100644
+--- a/Libraries/LibWeb/DOM/Document.cpp
++++ b/Libraries/LibWeb/DOM/Document.cpp
+@@ -155,6 +155,7 @@
+ #include <LibWeb/HTML/HTMLFormElement.h>
+ #include <LibWeb/HTML/HTMLHeadElement.h>
+ #include <LibWeb/HTML/HTMLHtmlElement.h>
++#include <LibWeb/HTML/HTMLFrameElement.h>
+ #include <LibWeb/HTML/HTMLIFrameElement.h>
+ #include <LibWeb/HTML/HTMLImageElement.h>
+ #include <LibWeb/HTML/HTMLInputElement.h>
+@@ -7083,6 +7084,32 @@ AccessibilityChangeTracker::Change Document::build_accessibility_tree_change(Acc
+     auto accessibility_tree = AccessibilityTreeNode::create(nullptr);
+     build_accessibility_tree(*&accessibility_tree);
+     if (accessibility_tree->value()) {
++        // Hang the document of each frame in the tree off the node of the frame, and so on into the frames of those. This
++        // comes before the read below, as it can lay out the documents of the frames.
++        GC::RootVector<GC::Ref<AccessibilityTreeNode>> pending_nodes;
++        pending_nodes.append(accessibility_tree);
++        while (!pending_nodes.is_empty()) {
++            auto node = pending_nodes.take_last();
++            for (auto const& child : node->children())
++                pending_nodes.append(*child);
++
++            // Only a node the tree names "iframe" gets a document, so that whoever reads the tree can tell where one
++            // starts: What is in it is to be clipped to the box of the frame.
++            auto const* element = as_if<Element>(node->value().ptr());
++            if (!element || !(is<HTML::HTMLIFrameElement>(*element) || is<HTML::HTMLFrameElement>(*element)) || element->role_or_default().has_value())
++                continue;
++            // NB: There is none here for a frame whose document is in another process.
++            auto* frame_document = const_cast<Document*>(static_cast<HTML::NavigableContainer const&>(*element).content_document_without_origin_check());
++            if (!frame_document)
++                continue;
++            frame_document->update_layout(UpdateLayoutReason::InspectAccessibilityTree);
++            auto document_node = AccessibilityTreeNode::create(nullptr);
++            frame_document->build_accessibility_tree(*document_node);
++            if (!document_node->value())
++                continue;
++            node->append_child(document_node.ptr());
++            pending_nodes.append(document_node);
++        }
+         // The tree reads what renders, as the caller's own read of the render state.
+         Layout::ForcedReadScope read { *this };
+         accessibility_tree->serialize_tree_as_node_data(change.nodes, *this, read, -1, &tracker);

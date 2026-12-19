@@ -1,0 +1,20 @@
+Let a frame element (frameset) take the focus, as an iframe does. Without it, a click puts the caret in a field inside a frame, but keys go to the outer page and nothing can be typed.
+
+diff --git a/Libraries/LibWeb/HTML/HTMLFrameElement.h b/Libraries/LibWeb/HTML/HTMLFrameElement.h
+index 2bfdf8249..dac9a2fec 100644
+--- a/Libraries/LibWeb/HTML/HTMLFrameElement.h
++++ b/Libraries/LibWeb/HTML/HTMLFrameElement.h
+@@ -18,6 +18,13 @@ class WEB_API HTMLFrameElement final : public NavigableContainer {
+ public:
+     virtual ~HTMLFrameElement() override;
+ 
++    // A frame holds a navigable as an iframe does, and takes the focus when something in its document does: Keys reach
++    // that document through it.
++    virtual bool is_focusable() const override
++    {
++        return meets_focusable_area_rendering_requirements();
++    }
++
+ private:
+     explicit HTMLFrameElement(DOM::RustMadePrefix);
+ 
