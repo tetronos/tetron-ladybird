@@ -292,6 +292,22 @@ void TetronView::send_page_state()
     tetron_ui_page_state(m_ui, m_id, url.characters(), m_title.characters(), m_loading, back, forward);
 }
 
+// Runs a script in the page and in its frames, and the frames in those.
+// `body` sees `document`, `window` and the window's own constructors of the
+// document it runs for (a style sheet, for one, belongs to the document it was
+// made for). A frame of another site can not be reached from the page; its
+// `contentDocument` is null.
+static String script_for_all_documents(StringView body)
+{
+    return MUST(String::formatted(
+        "(()=>{{const run=window=>{{const document=window.document,CSSStyleSheet=window.CSSStyleSheet,MutationObserver=window.MutationObserver,"
+        "addEventListener=window.addEventListener.bind(window),getComputedStyle=window.getComputedStyle.bind(window);{}}};"
+        "const walk=w=>{{try{{run(w)}}catch(e){{}}"
+        "for(const f of w.document.querySelectorAll('iframe,frame')){{let d=null;try{{d=f.contentDocument}}catch(e){{}}"
+        "if(d&&d.defaultView)walk(d.defaultView)}}}};walk(window)}})()",
+        body));
+}
+
 // The cell font stylesheet: every element in a monospace font whose advance is
 // one cell and whose line height is one row, so text laid out by the page
 // lands exactly on terminal cells (tetron-browser's Carbonyl did the same in a
@@ -308,13 +324,60 @@ void TetronView::apply_cell_fonts()
     // Monospace fonts advance about 0.6 em per character.
     double font_size = cell_width / 0.6;
     auto script = MUST(String::formatted(
-        "(()=>{{if(document.__tetronCellFonts)return;document.__tetronCellFonts=1;"
+        "if(document.__tetronCellFonts)return;document.__tetronCellFonts=1;"
         "const s=new CSSStyleSheet();s.replaceSync('*,*::before,*::after{{"
         "font-family:monospace!important;font-size:{:.2f}px!important;line-height:{:.2f}px!important;"
         "letter-spacing:0!important;word-spacing:0!important}}');"
-        "document.adoptedStyleSheets=[...document.adoptedStyleSheets,s];}})()",
+        "document.adoptedStyleSheets=[...document.adoptedStyleSheets,s];",
         font_size, cell_height));
-    run_javascript(script);
+    run_javascript(script_for_all_documents(script.bytes_as_string_view()));
+
+    // Boxes the page made just large enough for its own, smaller letters:
+    // - Tabs of a fixed width in a row, with text that can not wrap: widened to
+    //   their text, or each tab's name runs into the next. (Text in a submenu
+    //   of the tab does not count.) Not if that takes another row, and not in
+    //   a flex row: such pages often measure and arrange their tabs themselves.
+    // - A table in a box with a height in pixels in its own style, where the
+    //   text is already higher than the box: its short cells stay on one line,
+    //   also those filled in later, so no more of it than needed is written
+    //   over what follows. The box does not grow: that would move the page, and
+    //   old menu libraries (YUI 2) place their menus by fixed distances.
+    // Again when the page adds elements, at most twice a second.
+    auto fit = MUST(String::formatted(
+        "if(document.__tetronFit)return;document.__tetronFit=1;const C={:.2f},L={:.2f};"
+        "const num=v=>parseFloat(v)||0;"
+        // The right and bottom end of the text in an element, as laid out in it.
+        "const extent=e=>{{let right=-1e9,bottom=-1e9,high=0,pad=0;const w=document.createTreeWalker(e,4);"
+        "for(let n;n=w.nextNode();){{if(!n.data.trim())continue;let p=n.parentElement,out=false;"
+        "for(let q=p;q&&q!==e;q=q.parentElement)if(/^(absolute|fixed)$/.test(getComputedStyle(q).position)){{out=true;break}}"
+        "if(out)continue;const g=document.createRange();g.selectNodeContents(n);const r=g.getBoundingClientRect();"
+        "if(!r.width||!r.height)continue;"
+        "if(r.right>right){{right=r.right;pad=p===e?0:num(getComputedStyle(p).paddingRight)}}"
+        "bottom=Math.max(bottom,r.bottom);high=Math.max(high,r.height)}}return {{right,bottom,high,pad}}}};"
+        "const extra=(c,a,b)=>c.boxSizing==='border-box'?0:num(c['padding'+a])+num(c['padding'+b])+num(c['border'+a+'Width'])+num(c['border'+b+'Width']);"
+        "let t=0;const f=()=>{{t=0;"
+        "const rows=new Map();for(const e of document.querySelectorAll('li,[role=tab],[role=menuitem]')){{"
+        "const c=getComputedStyle(e);if(c.overflowX!=='visible'||(c.float==='none'&&c.display!=='inline-block'))continue;"
+        "const r=e.getBoundingClientRect();if(!r.width||r.width<3*C)continue;"
+        "const x=extent(e);if(x.right<=r.right-C/2||x.high>1.5*L)continue;"
+        "const p=e.parentElement;if(!rows.has(p))rows.set(p,[]);"
+        "rows.get(p).push([e,Math.ceil(x.right-r.left+Math.max(x.pad,C)-extra(c,'Left','Right'))])}}"
+        "const lines=p=>new Set([...p.children].map(e=>Math.round(e.getBoundingClientRect().top))).size;"
+        "for(const [p,tabs] of rows){{const n=lines(p),was=tabs.map(([e])=>e.style.minWidth);"
+        "for(const [e,w] of tabs)e.style.setProperty('min-width',w+'px','important');"
+        "const undo=lines(p)>n;if(undo)tabs.forEach(([e],k)=>{{e.style.minWidth=was[k]}});"
+        "if({})console.log('debug-fit: '+(undo?'undone ':'widened ')+tabs.map(([e,w])=>e.className+' '+e.textContent.trim().slice(0,20)+' '+w).join('; '))}}"
+        "for(const e of document.querySelectorAll('[style*=\"height\"]')){{"
+        "if(!/px$/.test(e.style.height))continue;"
+        "const c=getComputedStyle(e);if(c.overflowY!=='visible'||/^(absolute|fixed)$/.test(c.position))continue;"
+        "const r=e.getBoundingClientRect();if(!r.height||r.height<L)continue;"
+        "if(extent(e).bottom<=r.bottom+2)continue;"
+        "for(const d of e.querySelectorAll('td,th'))if(d.textContent.trim().length<=30)d.style.setProperty('white-space','nowrap','important');"
+        "}}}};"
+        "f();new MutationObserver(()=>{{if(!t)t=setTimeout(f,500)}}).observe(document,{{childList:true,subtree:true}});",
+        // TETRON_DEBUG_FIT: log the tabs widened, for debugging.
+        cell_width, cell_height, getenv("TETRON_DEBUG_FIT") ? 1 : 0));
+    run_javascript(script_for_all_documents(fit.bytes_as_string_view()));
 }
 
 // Marks the UI reads from the frame, in backgrounds no page uses. Find in
@@ -324,10 +387,10 @@ void TetronView::apply_cell_fonts()
 // draws the selected characters highlighted. Once per document.
 void TetronView::apply_mark_styles()
 {
-    run_javascript("(()=>{if(document.__tetronMarks)return;document.__tetronMarks=1;"
+    run_javascript(script_for_all_documents("if(document.__tetronMarks)return;document.__tetronMarks=1;"
                    "const s=new CSSStyleSheet();s.replaceSync('::search-text:current{background-color:#ff00ff!important}"
                    "::selection{background-color:#00ff80!important;color:#00ff80!important}');"
-                   "document.adoptedStyleSheets=[...document.adoptedStyleSheets,s];})()"_string);
+                                            "document.adoptedStyleSheets=[...document.adoptedStyleSheets,s];"sv));
 }
 
 // Device pixels per terminal cell, from the UI.
@@ -351,38 +414,60 @@ TetronView::CellPixels TetronView::cell_pixels() const
 // An icon counts only where a click would hit it or an element near it in the
 // page (a transparent checkbox over a menu button), so that covered ones are
 // not shown. Icons come last: the UI takes a limited number.
-static constexpr StringView media_script = R"~~~((()=>{const d=document;if(!d.__tetronMedia){d.__tetronMedia=new WeakMap();d.__tetronMediaNext=0;}
-const ids=d.__tetronMedia,W=innerWidth,H=innerHeight,out=[],icons=[];
-const add=(e,r,k)=>{let id=ids.get(e);if(!id){id=++d.__tetronMediaNext;ids.set(e,id);}
-(k===5?icons:out).push(Math.round(r.left)+','+Math.round(r.top)+','+Math.round(r.width)+','+Math.round(r.height)+','+k+','+id);};
+//
+// Kind 100 is no picture but a box drawn over the page, such as an open menu or
+// a header that stays in place: positioned, on top at most of five points, and
+// with a background. send_text() leaves out the text it covers.
+//
+// A frame (iframe, frame) whose document the page can reach is looked into, and
+// what it shows is cut to its box. One of another site is a picture as a whole.
+static constexpr StringView media_script = R"~~~((()=>{const top=document;if(!top.__tetronMedia){top.__tetronMedia=new WeakMap();top.__tetronMediaNext=0;}
+const ids=top.__tetronMedia,out=[],icons=[],over=[];
+const opaque=c=>{const m=/^rgba?\(([^)]*)\)$/.exec(c),a=m?m[1].split(/[ ,/]+/)[3]:1;return c!=='transparent'&&(a===undefined||parseFloat(a)>=0.5)};
+const covers=(d,w,e,r)=>{let n=0;for(const [x,y] of [[.5,.5],[.1,.2],[.9,.2],[.1,.8],[.9,.8]]){
+let h=d.elementFromPoint(r.left+r.width*x,r.top+r.height*y);if(!h||!e.contains(h))continue;
+for(;h;h=h===e?null:h.parentElement){const b=w.getComputedStyle(h);if(opaque(b.backgroundColor)||b.backgroundImage!=='none'){n++;break}}}
+return n>=3};
+const scan=(d,X,Y,clip)=>{const w=d.defaultView,W=w.innerWidth,H=w.innerHeight,getComputedStyle=w.getComputedStyle.bind(w);
+const add=(e,r,k)=>{let id=ids.get(e);if(!id){id=++top.__tetronMediaNext;ids.set(e,id);}
+const l=Math.max(r.left+X,clip[0]),t=Math.max(r.top+Y,clip[1]),R=Math.min(r.right+X,clip[2]),B=Math.min(r.bottom+Y,clip[3]);
+if(R-l<1||B-t<1)return;
+(k===5?icons:out).push(Math.round(l)+','+Math.round(t)+','+Math.round(R-l)+','+Math.round(B-t)+','+k+','+id);};
 const small=r=>r.width<=48&&r.height<=48;
 const hit=(e,r)=>{const h=d.elementFromPoint(r.left+r.width/2,r.top+r.height/2),g=e.parentElement&&e.parentElement.parentElement;
 return !h||e.contains(h)||h.contains(e)||!!(g&&g!==d.body&&g.contains(h))};
 const url=s=>s&&s.includes('url(');
 const drawn=s=>url(s.backgroundImage)||url(s.maskImage)||url(s.webkitMaskImage);
-for(const e of d.querySelectorAll('img,video,canvas,svg,iframe,[style*="background-image"]')){
-const r=e.getBoundingClientRect(),t=e.localName,m=t==='iframe'?32:4;
+for(const e of d.querySelectorAll('img,video,canvas,svg,iframe,frame,[style*="background-image"]')){
+const r=e.getBoundingClientRect(),t=e.localName,frame=t==='iframe'||t==='frame',m=frame?32:4;
 if(r.width<m||r.height<m||r.bottom<=0||r.right<=0||r.top>=H||r.left>=W)continue;
 if(t==='svg'&&e.parentElement&&e.parentElement.closest('svg'))continue;
 if(t==='img'&&e.complete&&e.naturalWidth===0)continue;
-if(!/^(img|video|canvas|svg|iframe)$/.test(t)&&!e.style.backgroundImage.includes('url('))continue;
+if(!/^(img|video|canvas|svg|i?frame)$/.test(t)&&!e.style.backgroundImage.includes('url('))continue;
 const cs=getComputedStyle(e);
 if(cs.visibility!=='visible'||cs.opacity==='0')continue;
-const k=t==='video'?1:t==='canvas'?2:t==='svg'?3:t==='iframe'?4:0;
+if(frame){let c=null;try{c=e.contentDocument}catch(x){}
+if(c&&c.defaultView){const p=v=>parseFloat(v)||0,x=r.left+e.clientLeft+p(cs.paddingLeft)+X,y=r.top+e.clientTop+p(cs.paddingTop)+Y;
+scan(c,x,y,[Math.max(x,clip[0]),Math.max(y,clip[1]),Math.min(x+c.defaultView.innerWidth,clip[2]),Math.min(y+c.defaultView.innerHeight,clip[3])]);continue;}}
+const k=t==='video'?1:t==='canvas'?2:t==='svg'?3:frame?4:0;
 add(e,r,(k===0||k===3)&&small(r)?5:k);}
 for(const e of d.body?d.body.getElementsByTagName('*'):[]){
-const t=e.localName;if(/^(img|video|canvas|svg|iframe)$/.test(t)||e.closest('svg'))continue;
+const t=e.localName;if(/^(img|video|canvas|svg|i?frame)$/.test(t)||e.closest('svg'))continue;
 const r=e.getBoundingClientRect();
-if(r.width<8||r.height<8||!small(r)||r.bottom<=0||r.right<=0||r.top>=H||r.left>=W)continue;
+if(r.width<8||r.height<8||r.bottom<=0||r.right<=0||r.top>=H||r.left>=W)continue;
 const cs=getComputedStyle(e);
+if(/^(absolute|fixed|sticky)$/.test(cs.position)&&r.width*r.height<0.6*innerWidth*innerHeight&&covers(d,w,e,r))over.push([r.left+X,r.top+Y,r.width,r.height].map(Math.round)+',100,0');
+if(!small(r))continue;
 if(cs.visibility!=='visible'||cs.opacity==='0')continue;
 if(!(drawn(cs)||['::before','::after'].some(p=>{const s=getComputedStyle(e,p);return s.content!=='none'&&drawn(s)}))||!hit(e,r))continue;
-add(e,r,5);}
-return out.concat(icons).join(';');})())~~~"sv;
+add(e,r,5);}};
+scan(document,0,0,[-1e9,-1e9,1e9,1e9]);
+return out.concat(icons,over).join(';');})())~~~"sv;
 
 void TetronView::request_media()
 {
-    if (!tetron_ui_images(m_ui) || m_media_in_flight)
+    // (Without Kitty graphics too: the boxes over the page matter to the text.)
+    if (m_media_in_flight)
         return;
     m_media_in_flight = true;
     js_console_input(MUST(String::from_utf8(media_script)));
@@ -459,6 +544,7 @@ void TetronView::take_media(WebView::DebuggerValue const& result)
     trace("media received"sv);
     m_media_in_flight = false;
     m_media.clear();
+    m_covering_boxes.clear();
     if (result.type == WebView::DebuggerValueType::String) {
         auto text = result.text.to_utf8();
         for (auto item : text.bytes_as_string_view().split_view(';')) {
@@ -466,6 +552,10 @@ void TetronView::take_media(WebView::DebuggerValue const& result)
             if (parts.size() != 6)
                 continue;
             auto number = [&](size_t i) { return parts[i].to_number<i32>().value_or(0); };
+            if (number(4) == 100) {
+                m_covering_boxes.append({ number(0), number(1), number(2), number(3) });
+                continue;
+            }
             m_media.append({ number(0), number(1), number(2), number(3), static_cast<u32>(number(4)), static_cast<u32>(number(5)) });
         }
     }
@@ -534,8 +624,8 @@ void TetronView::apply_placeholder_names()
     // Names to draw start with U+2063 (invisible separator): send_text() draws
     // only those. They follow the value on change and input events, and new
     // controls through a MutationObserver.
-    run_javascript(
-        "(()=>{if(document.__tetronControls)return;document.__tetronControls=1;const M='⁣';"
+    run_javascript(script_for_all_documents(
+        "if(document.__tetronControls)return;document.__tetronControls=1;const M='⁣';"
         "const q='input,textarea,select:not([multiple])';"
         "const ids=new Map();"
         "const name=(e,v)=>{let id=ids.get(v);if(!id){id='tetron-n'+ids.size;const s=document.createElement('span');"
@@ -558,7 +648,7 @@ void TetronView::apply_placeholder_names()
         "if(/^(file|date|time|datetime-local|month|week|color)$/.test(e.type)&&!e.hasAttribute('role'))e.setAttribute('role','button')}};"
         "f();addEventListener('change',f,true);addEventListener('input',f,true);"
         "new MutationObserver(()=>{if(!t)t=setTimeout(f,500)})"
-        ".observe(document,{childList:true,subtree:true})})()"_string);
+        ".observe(document,{childList:true,subtree:true});"sv));
 }
 
 void TetronView::did_visit_page(URL::URL const& url, Optional<String> const& title, WebView::HistoryVisitTransition transition)
@@ -747,6 +837,15 @@ void TetronView::send_text()
         bool popup { false };
     };
     Vector<Overlay> overlays;
+    // The boxes the page says are drawn over it (media_script), with their
+    // nodes in the tree: those with the same bounds.
+    struct CoveringBox {
+        Gfx::IntRect bounds;
+        Vector<i64> nodes;
+    };
+    Vector<CoveringBox> covering;
+    for (auto const& box : m_covering_boxes)
+        covering.append({ box, {} });
     HashMap<i64, size_t> order;
     // Form fields with text in them (input, textarea): the tree gives the
     // value but no text leaf for it (the text lives in the field's shadow
@@ -764,6 +863,11 @@ void TetronView::send_text()
             if (!n)
                 continue;
             order.set(id, order.size());
+            for (auto& box : covering) {
+                auto b = m_tree.bounds_in_viewport(*n);
+                if (abs(b.x() - box.bounds.x()) <= 1 && abs(b.y() - box.bounds.y()) <= 1 && abs(b.width() - box.bounds.width()) <= 2 && abs(b.height() - box.bounds.height()) <= 2)
+                    box.nodes.append(id);
+            }
             if (getenv("TETRON_DEBUG_NODES"))
                 warnln("debug-node: role {} name '{}' value '{}' children {} editable {} bounds {}", n->role, n->name, n->details->value, n->child_ids.size(), n->is_editable, m_tree.bounds_in_viewport(*n));
             // An empty editable field with no content of its own shows its
@@ -801,6 +905,54 @@ void TetronView::send_text()
         return false;
     };
 
+    // Splits those boxes for a node: `own`, the ones it is in, where it is on
+    // top, and `over`, the ones that cover it. (A box with no node in the tree
+    // is left out, as its own text could not be told.)
+    struct BoxesOfNode {
+        Vector<Gfx::IntRect> own;
+        Vector<Gfx::IntRect> over;
+        bool shows_at(Gfx::IntPoint point) const
+        {
+            return any_of(own, [&](auto const& box) { return box.contains(point); });
+        }
+        bool covered_at(Gfx::IntPoint point) const
+        {
+            return own.is_empty() && any_of(over, [&](auto const& box) { return box.contains(point); });
+        }
+        // Whether a box over the line starting at `point` ends in the row of
+        // cells at `row_top`, and has enough of it: half, or a quarter for a
+        // tall box (a menu, not a badge that touches the line next to it). Not
+        // for a band as wide as the page (`widest` is the limit): the line below
+        // a banner that is always there would never be seen.
+        bool ends_over(Gfx::IntPoint point, double row_top, double row_height, double widest) const
+        {
+            return own.is_empty() && any_of(over, [&](auto const& box) {
+                double part = box.height() >= 3 * row_height ? 0.25 : 0.5;
+                return box.width() < widest && box.contains(point) && box.bottom() > row_top + part * row_height;
+            });
+        }
+    };
+    // TETRON_DEBUG_BOXES: log the boxes on top, for debugging.
+    if (getenv("TETRON_DEBUG_BOXES")) {
+        for (auto const& box : covering) {
+            StringBuilder nodes;
+            for (auto node : box.nodes)
+                nodes.appendff("{} '{}', ", m_tree.node(node)->role, m_tree.node(node)->name);
+            warnln("debug-box: {} nodes: {}", box.bounds, nodes.string_view());
+        }
+    }
+    auto boxes_of = [&](i64 id) {
+        BoxesOfNode boxes;
+        for (auto const& box : covering) {
+            if (box.nodes.is_empty())
+                continue;
+            bool inside = any_of(box.nodes, [&](i64 node) { return is_inside(id, node); });
+            (inside ? boxes.own : boxes.over).append(box.bounds);
+        }
+        return boxes;
+    };
+
+    int row_height = cell_pixels().height;
     for (auto id : m_tree.text_leaves_in_order()) {
         auto const* node = m_tree.node(id);
         if (!node || node->text_geometry->character_count() == 0)
@@ -858,6 +1010,18 @@ void TetronView::send_text()
             }
         }
 
+        // Text in a frame shows only inside the frame's box: what is scrolled
+        // out of it must not be drawn over the page around it.
+        Optional<Gfx::IntRect> frame_box;
+        for (auto const* up = m_tree.node(node->parent_id); up; up = m_tree.node(up->parent_id)) {
+            if (up->role == "iframe"sv) {
+                auto box = m_tree.bounds_in_viewport(*up);
+                frame_box = frame_box.has_value() ? frame_box->intersected(box) : box;
+            }
+        }
+
+        auto boxes = boxes_of(id);
+
         // One entry per character, at bounds + the character's offset, in
         // device pixels. The line height is the height of the line it is on.
         size_t index = 0;
@@ -903,10 +1067,23 @@ void TetronView::send_text()
             int line_height = line < node->text_geometry->line_heights().size() ? node->text_geometry->line_heights()[line] : m_tree.bounds_in_viewport(*node).height();
 
             Gfx::IntPoint position { m_tree.bounds_in_viewport(*node).x() + offset.x(), m_tree.bounds_in_viewport(*node).y() + offset.y() + line_height / 2 };
+            if (frame_box.has_value() && !frame_box->contains(position))
+                continue;
+            if (boxes.covered_at(position))
+                continue;
+            // A line partly under the bottom of such a box, its middle just
+            // below it, goes to the row of cells the box ends in: hidden too, as
+            // it would be written over the box.
+            int line_top = m_tree.bounds_in_viewport(*node).y() + offset.y();
+            int device_middle = static_cast<int>(line_top * ratio) + static_cast<int>(line_height * ratio) / 2;
+            if (device_middle >= 0 && boxes.ends_over({ position.x(), line_top }, device_middle / row_height * row_height / ratio, row_height / ratio, 0.8 * viewport_size().width().value() / ratio))
+                continue;
             auto leaf_order = order.get(id).value_or(0);
             // Hidden: under a later overlay, or part of an overlay but outside
             // its box (overlays clip their content, like this preview's text).
-            bool hidden = any_of(overlays, [&](auto const& overlay) {
+            // Not for text in a box the page draws on top: a dropdown is outside
+            // the menu entry it belongs to.
+            bool hidden = !boxes.shows_at(position) && any_of(overlays, [&](auto const& overlay) {
                 if (is_inside(id, overlay.id))
                     return !overlay.bounds.contains(position);
                 if (overlay.popup)
@@ -950,6 +1127,12 @@ void TetronView::send_text()
     for (auto id : fields) {
         auto const* node = m_tree.node(id);
         if (!node)
+            continue;
+        // A field scrolled out of its frame is not shown.
+        bool outside_frame = false;
+        for (auto const* up = m_tree.node(node->parent_id); up && !outside_frame; up = m_tree.node(up->parent_id))
+            outside_frame = up->role == "iframe"sv && !m_tree.bounds_in_viewport(*up).contains(m_tree.bounds_in_viewport(*node).center());
+        if (outside_frame || boxes_of(id).covered_at(m_tree.bounds_in_viewport(*node).center()))
             continue;
         int left = static_cast<int>(m_tree.bounds_in_viewport(*node).x() * ratio);
         int width = static_cast<int>(m_tree.bounds_in_viewport(*node).width() * ratio);
