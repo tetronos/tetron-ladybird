@@ -62,6 +62,8 @@ pub const TEXT_DIM: u32 = 32;
 /// TextChar::flags bit (TETRON_TEXT_TOGGLE): a radio button or checkbox,
 /// drawn as its glyph in place of its square box of pixels.
 pub const TEXT_TOGGLE: u32 = 64;
+/// TextChar::flags bit (TETRON_TEXT_CARET): the page's text cursor is here.
+pub const TEXT_CARET: u32 = 128;
 
 /// How far right a run may move to avoid text already drawn in its row.
 const MAX_SHIFT: u32 = 2;

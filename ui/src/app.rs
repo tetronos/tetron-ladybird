@@ -20,7 +20,7 @@ use crate::find;
 use crate::menu::{self, Action, Menu, SelectItem, Target};
 use crate::images::MediaRect;
 use crate::links;
-use crate::screen::{Frame, Screen, TextChar, CELL_H, CELL_W};
+use crate::screen::{Frame, Screen, TextChar, CELL_H, CELL_W, TEXT_CARET};
 use crate::suggest::{self, Suggestion};
 use crate::term::{Graphics, TermSize};
 
@@ -275,6 +275,9 @@ pub struct App {
     /// Where the switch saves its choice (None: not saved, as in tests).
     images_choice: Option<std::path::PathBuf>,
     editor: Option<Editor>,
+    /// Started on the start page: keys typed before its search box is there,
+    /// sent to it then. None once it is.
+    held_keys: Option<Vec<Msg>>,
     /// Suggestions under the address field while it is edited, the id of
     /// the last query sent for them, and the field's column and width.
     suggest: Option<suggest::List>,
@@ -338,6 +341,7 @@ impl App {
             images_available: false,
             images_choice: None,
             editor: None,
+            held_keys: None,
             suggest: None,
             suggest_query: 0,
             field: (0, 0),
@@ -444,6 +448,12 @@ impl App {
         if let Some(page) = &self.start_page_path {
             self.start_url = format!("file://{}", page.display());
         }
+        // Started on that page: the cursor goes to its search box (which has
+        // autofocus), not to the address field.
+        if self.tabs.is_empty() && self.no_page.url == self.start_url && self.search_engine.is_some() {
+            self.editor = None;
+            self.held_keys = Some(Vec::new());
+        }
         self.write_start_page();
     }
 
@@ -453,6 +463,12 @@ impl App {
         if self.search_engine != engine {
             self.search_engine = engine;
             self.write_start_page();
+            // A start page without a search box: to the address field, with
+            // what was typed so far.
+            if let (None, Some(keys)) = (&self.search_engine, self.held_keys.take()) {
+                let text: Vec<char> = keys.iter().filter_map(|m| char::from_u32(m.a as u32)).filter(|c| !c.is_control()).collect();
+                self.editor = Some(Editor { cursor: text.len(), text, selected: false });
+            }
         }
     }
 
@@ -622,6 +638,11 @@ impl App {
             page.loading = loading;
             page.can_go_back = back;
             page.can_go_forward = forward;
+        }
+        // The start page is there: its search box gets the keys typed so far.
+        if tab == self.active && !loading && self.page().url != "about:blank" {
+            let keys = self.held_keys.take().unwrap_or_default();
+            self.outbox.extend(keys);
         }
     }
 
@@ -1082,6 +1103,16 @@ impl App {
             .collect()
     }
 
+    /// The cell of the page's text cursor: where the character it is at is drawn.
+    fn page_cursor(&self) -> Option<Point> {
+        let c = self.text.iter().find(|c| c.flags & TEXT_CARET != 0)?;
+        let (px_w, px_h) = self.cell_px();
+        let (col, middle) = (c.x.div_euclid(px_w as i32), c.y + c.height / 2);
+        let row = middle.div_euclid(px_h as i32);
+        let shown = col >= 0 && col < self.size.cols as i32 && row >= 0 && row < self.page_rows() as i32;
+        shown.then(|| Point::new(col, row + PAGE_TOP as i32))
+    }
+
     /// The list of keys (F1), in the middle of the page.
     fn show_keys(&mut self) {
         self.close_menu();
@@ -1516,7 +1547,13 @@ impl App {
             (Key::Right, _, ALT) | (Key::None, 'f', ALT) => self.press(Button::Forward),
             // A page with a dialog open gets no keys until it is answered.
             _ if waiting => (),
-            _ => self.send(Msg { kind: kind::KEY, a: ch as i32, b: key.abi() as i32, modifiers: mods, ..Default::default() }),
+            _ => {
+                let msg = Msg { kind: kind::KEY, a: ch as i32, b: key.abi() as i32, modifiers: mods, ..Default::default() };
+                match &mut self.held_keys {
+                    Some(keys) => keys.push(msg),
+                    None => self.send(msg),
+                }
+            }
         }
     }
 
@@ -1766,6 +1803,10 @@ impl App {
         if let Some(c) = self.draw_dialog(screen, &mut cells) {
             cursor = cursor.or(c);
         }
+        // The page's text cursor, when keys go to the page.
+        if cursor.is_none() && self.links.is_none() && self.active_dialog().is_none() {
+            cursor = self.page_cursor();
+        }
         if let Some(menu) = &self.menu {
             menu.draw(screen, &mut cells);
             cursor = None;
@@ -1983,6 +2024,48 @@ mod tests {
         app.handle(Input::Key { ch: 'j', key: Key::None, mods: ALT });
         app.handle(Input::Key { ch: 'u', key: Key::None, mods: 0 });
         assert!(app.editor.is_some());
+    }
+
+    #[test]
+    fn the_start_page_takes_keys_once_it_is_there() {
+        let start = std::env::temp_dir().join(format!("tlb-start-{}.html", std::process::id()));
+        let url = format!("file://{}", start.display());
+        let begin = || {
+            let mut app = App::new(TermSize { cols: 80, rows: 24, width_px: 640, height_px: 384 }, &url);
+            app.set_bookmarks(Bookmarks::default(), None, Some(start.clone()));
+            app.tab_opened(1, true);
+            app.take_messages();
+            for ch in "hi".chars() {
+                app.handle(Input::Key { ch, key: Key::None, mods: 0 });
+            }
+            assert!(app.take_messages().is_empty(), "held");
+            app
+        };
+        let key = |c: char| Msg { kind: kind::KEY, a: c as i32, ..Default::default() };
+        let mut app = begin();
+        app.set_page_state(1, "about:blank".into(), String::new(), false, false, false);
+        app.set_page_state(1, url.clone(), "Start".into(), true, false, false);
+        assert!(app.take_messages().is_empty());
+        app.set_page_state(1, url.clone(), "Start".into(), false, false, false);
+        assert_eq!(app.take_messages(), [key('h'), key('i')]);
+        app.handle(Input::Key { ch: '!', key: Key::None, mods: 0 });
+        assert_eq!(app.take_messages(), [key('!')]);
+        // No search engine, no search box: the address field has them.
+        let mut app = begin();
+        app.set_search_engine(None);
+        assert_eq!(app.editor.as_ref().unwrap().text(), "hi");
+        let _ = std::fs::remove_file(start);
+    }
+
+    #[test]
+    fn the_cursor_of_the_page_is_shown() {
+        let mut app = app();
+        let ch = |x, flags| TextChar { x, y: 8, height: 4, text: "x".into(), fg: BAR_FG, bg: None, flags, run: 1 };
+        app.set_text(1, vec![ch(20, 0), ch(22, TEXT_CARET)]);
+        let at = app.page_cursor().unwrap();
+        assert_eq!((at.x, at.y), (11, 2 + PAGE_TOP as i32));
+        app.set_text(1, vec![ch(20, 0)]);
+        assert!(app.page_cursor().is_none());
     }
 
     #[test]

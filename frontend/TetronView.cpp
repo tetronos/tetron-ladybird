@@ -419,6 +419,9 @@ TetronView::CellPixels TetronView::cell_pixels() const
 // a header that stays in place: positioned, on top at most of five points, and
 // with a background. send_text() leaves out the text it covers.
 //
+// Kind 101 is a text field; its id is how far in from the left its text starts
+// (border and padding), for send_text().
+//
 // A frame (iframe, frame) whose document the page can reach is looked into, and
 // what it shows is cut to its box. One of another site is a picture as a whole.
 static constexpr StringView media_script = R"~~~((()=>{const top=document;if(!top.__tetronMedia){top.__tetronMedia=new WeakMap();top.__tetronMediaNext=0;}
@@ -457,6 +460,7 @@ const r=e.getBoundingClientRect();
 if(r.width<8||r.height<8||r.bottom<=0||r.right<=0||r.top>=H||r.left>=W)continue;
 const cs=getComputedStyle(e);
 if(/^(absolute|fixed|sticky)$/.test(cs.position)&&r.width*r.height<0.6*innerWidth*innerHeight&&covers(d,w,e,r))over.push([r.left+X,r.top+Y,r.width,r.height].map(Math.round)+',100,0');
+if(t==='input'||t==='textarea')over.push([r.left+X,r.top+Y,r.width,r.height].map(Math.round)+',101,'+Math.round(e.clientLeft+(parseFloat(cs.paddingLeft)||0)));
 if(!small(r))continue;
 if(cs.visibility!=='visible'||cs.opacity==='0')continue;
 if(!(drawn(cs)||['::before','::after'].some(p=>{const s=getComputedStyle(e,p);return s.content!=='none'&&drawn(s)}))||!hit(e,r))continue;
@@ -666,6 +670,7 @@ void TetronView::take_media(WebView::DebuggerValue const& result)
     m_media_in_flight = false;
     m_media.clear();
     m_covering_boxes.clear();
+    m_field_insets.clear();
     if (result.type == WebView::DebuggerValueType::String) {
         auto text = result.text.to_utf8();
         for (auto item : text.bytes_as_string_view().split_view(';')) {
@@ -675,6 +680,10 @@ void TetronView::take_media(WebView::DebuggerValue const& result)
             auto number = [&](size_t i) { return parts[i].to_number<i32>().value_or(0); };
             if (number(4) == 100) {
                 m_covering_boxes.append({ number(0), number(1), number(2), number(3) });
+                continue;
+            }
+            if (number(4) == 101) {
+                m_field_insets.append({ { number(0), number(1), number(2), number(3) }, number(5) });
                 continue;
             }
             m_media.append({ number(0), number(1), number(2), number(3), static_cast<u32>(number(4)), static_cast<u32>(number(5)) });
@@ -1000,7 +1009,9 @@ void TetronView::send_text()
             // A control labelled by apply_placeholder_names() (marked name).
             // (A <select> has its options as children.)
             shows_name |= (n->child_ids.is_empty() || n->role == "combobox"sv) && n->name.bytes_as_string_view().starts_with(control_mark);
-            if ((!n->details->value.is_empty() || shows_name) && n->role != "text leaf"sv && !m_tree.bounds_in_viewport(*n).is_empty())
+            // The field with the text cursor, also when it is empty.
+            bool has_caret = n->is_editable && n->child_ids.is_empty() && n->caret_offset >= 0;
+            if ((!n->details->value.is_empty() || shows_name || has_caret) && n->role != "text leaf"sv && !m_tree.bounds_in_viewport(*n).is_empty())
                 fields.append(id);
             // A full-width band (a header, an app shell whose content flows
             // past it) is not an overlay; previews and dialogs are narrower.
@@ -1228,7 +1239,19 @@ void TetronView::send_text()
             builder.append_code_point(code_point);
             auto utf8 = builder.string_view();
             memcpy(ch.text, utf8.characters_without_null_termination(), min(utf8.length(), sizeof(ch.text) - 1));
+            // The text cursor in an editable element (contenteditable) is on
+            // the character after it; after the last one, on a space there.
+            auto caret = node->caret_offset;
+            if (caret >= 0 && static_cast<size_t>(caret) == index - 1)
+                ch.flags |= TETRON_TEXT_CARET;
             chars.append(ch);
+            if (caret >= 0 && static_cast<size_t>(caret) >= node->text_geometry->character_count() && index == node->text_geometry->character_count()) {
+                ch.x += last_advance > 0 ? static_cast<i32>(last_advance * ratio) : cell_pixels().width;
+                ch.flags |= TETRON_TEXT_CARET;
+                memset(ch.text, 0, sizeof(ch.text));
+                ch.text[0] = ' ';
+                chars.append(ch);
+            }
         }
         if (ellipsis_at.has_value() && !chars.is_empty()) {
             auto ch = chars.last();
@@ -1276,8 +1299,9 @@ void TetronView::send_text()
             chars.append(ch);
             continue;
         }
-        // (A control may be a little lower than a row, as a <select> is.)
-        if (width < 4 * cw || height < (control ? ch_px * 3 / 4 : ch_px))
+        // Lower than a row: a <select> is a little, and a field without padding
+        // can be by rounding, as its height is that of one line.
+        if (width < 4 * cw || height < (control ? ch_px * 3 / 4 : ch_px / 2))
             continue;
         bool placeholder = node->details->value.is_empty() && !control;
         auto shown = control ? name.substring_view(control_mark.length()) : placeholder ? name : node->details->value.bytes_as_string_view();
@@ -1285,19 +1309,53 @@ void TetronView::send_text()
         if (placeholder && lines.size() > 1)
             lines.resize(1);
         int max_rows = max(1, height / ch_px);
-        int max_cols = width / cw - 2;
+        // The text starts a cell in, clear of the border; at the very edge in a
+        // field without border and padding, and further in with a wide padding,
+        // so that it lies on the page's own (and on a copy some pages keep
+        // under the field, to show suggestions after it).
+        int inset = cw;
+        for (auto const& field : m_field_insets) {
+            auto b = m_tree.bounds_in_viewport(*node);
+            if (abs(b.x() - field.bounds.x()) <= 1 && abs(b.y() - field.bounds.y()) <= 1 && abs(b.width() - field.bounds.width()) <= 2 && abs(b.height() - field.bounds.height()) <= 2) {
+                inset = field.inset == 0 ? 0 : max(cw, static_cast<int>(field.inset * ratio));
+                break;
+            }
+        }
+        int max_cols = max(1, (width - inset) / cw - 1);
         // A single line field: centred; a text area: from its top, past its
         // border and padding (about a quarter row).
         int rows = min(static_cast<int>(lines.size()), max_rows);
         int first_y = rows == 1 && height < 3 * ch_px ? top + (height - ch_px) / 2 : top + ch_px / 4;
+        // The text cursor: its line and its place in that (-1: not here). An
+        // empty field, which shows its hint or nothing, has it at the start.
+        int caret_line = -1;
+        int caret = node->is_editable && !control ? node->caret_offset : -1;
+        if (caret >= 0 && node->details->value.is_empty())
+            caret = 0;
+        if (caret >= 0) {
+            caret_line = 0;
+            while (caret_line + 1 < static_cast<int>(lines.size())) {
+                int length = static_cast<int>(Utf8View { lines[caret_line] }.length());
+                if (caret <= length)
+                    break;
+                caret -= length + 1;
+                ++caret_line;
+            }
+        }
+        // More lines than rows: the one with the cursor shows.
+        int first_line = max(0, caret_line - rows + 1);
         for (int r = 0; r < rows; ++r) {
             Vector<u32> code_points;
-            for (auto cp : Utf8View { lines[r] })
+            for (auto cp : Utf8View { lines[first_line + r] })
                 code_points.append(cp == '\t' || cp == '\r' ? ' ' : cp);
+            int caret_here = first_line + r == caret_line ? min(caret, static_cast<int>(code_points.size())) : -1;
+            // After the last character the cursor is on a space.
+            if (caret_here == static_cast<int>(code_points.size()))
+                code_points.append(' ');
             // A control's label: its start, centred as a button's label is;
             // a field's value: its end, where the caret usually is.
             size_t skip = 0;
-            int x0 = left + cw;
+            int x0 = left + inset;
             if (control) {
                 code_points.resize(min(code_points.size(), static_cast<size_t>(max(1, width / cw - 1))));
                 x0 = left + max(cw / 2, (width - static_cast<int>(code_points.size()) * cw) / 2);
@@ -1306,6 +1364,10 @@ void TetronView::send_text()
                 code_points.resize(min(code_points.size(), static_cast<size_t>(max(1, max_cols))));
             } else if (code_points.size() > static_cast<size_t>(max_cols)) {
                 skip = code_points.size() - max_cols;
+                // The cursor moved further left than that: from there on.
+                if (caret_here >= 0)
+                    skip = min(skip, static_cast<size_t>(caret_here));
+                code_points.resize(min(code_points.size(), skip + max_cols));
             }
             for (size_t i = skip; i < code_points.size(); ++i) {
                 tetron_text_char ch {};
@@ -1314,7 +1376,7 @@ void TetronView::send_text()
                 ch.height = ch_px;
                 ch.fg = 0x000000;
                 ch.bg = TETRON_NO_BG;
-                ch.flags = TETRON_TEXT_FIELD | (placeholder ? TETRON_TEXT_DIM : 0);
+                ch.flags = TETRON_TEXT_FIELD | (placeholder ? TETRON_TEXT_DIM : 0) | (static_cast<int>(i) == caret_here ? TETRON_TEXT_CARET : 0);
                 ch.run = static_cast<u32>(pair_int_hash(static_cast<u32>(id), 0x10000u + r));
                 StringBuilder builder;
                 builder.append_code_point(code_points[i]);
