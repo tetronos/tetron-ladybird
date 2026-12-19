@@ -102,7 +102,7 @@ scripts/test-tetron-ladybird-deb.sh  # install the .deb in a clean Debian 13 and
 scripts/release-tetron-ladybird-macos.sh  # on a Mac: dist/tetron-ladybird.macos-arm64.tar.gz, checked unpacked
 ```
 
-The Linux scripts make the files for the machine's architecture (amd64, or arm64 on an arm64 host such as an Apple silicon Mac running Docker). Then tag `v<version>` (the version in `ui/Cargo.toml`) and attach the files from each `dist/` to the GitHub release. The apt repository picks up the `.deb` from the release. Versions follow the TetronOS suite: 0.15.x until the TetronOS ISO moves everything to 1.x.x.
+The Linux scripts make the files for the machine's architecture (amd64, or arm64 on an arm64 host such as an Apple silicon Mac running Docker). Then tag `v<version>` (the version in `ui/Cargo.toml`) and attach the files from each `dist/` to the GitHub release. The apt repository picks up the `.deb` from the release. Versions follow the TetronOS suite: the minor version is that of tetron (0.16.x now), until the TetronOS ISO moves everything to 1.x.x.
 
 ## License
 
