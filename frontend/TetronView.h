@@ -80,6 +80,11 @@ private:
     void request_links();
     void request_link_click(i32 index);
     bool take_links(WebView::DebuggerValue const&);
+    // The start page's search box (TETRON_MSG_FOCUS_START): keys that came
+    // since it was asked for, until the page says it has the cursor.
+    void request_start_focus();
+    bool take_start_focus(WebView::DebuggerValue const&);
+    Optional<Vector<tetron_msg>> m_waiting_keys;
     void send_media();
     void deliver_when_ready();
 
