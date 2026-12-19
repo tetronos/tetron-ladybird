@@ -59,6 +59,7 @@ enum tetron_msg_kind {
     TETRON_MSG_SUGGEST = 24,   /* address field typed: a = query id, text = the text (empty: none); answered with tetron_ui_suggestions */
     TETRON_MSG_LINKS = 26,     /* link labels: list what can be clicked on screen, answered with tetron_ui_links; tab */
     TETRON_MSG_LINK_CLICK = 27, /* a = index in the last tetron_ui_links list: click it, where it is now; tab */
+    TETRON_MSG_FOCUS_START = 28, /* the start page loaded: cursor into its search box; keys after this wait until it is there; tab */
 };
 
 /* Find in page. The engine answers each step with tetron_ui_find_result. */

@@ -141,7 +141,7 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
         deliver_when_ready();
     };
     on_received_js_console_result = [this](WebView::DebuggerValue result) {
-        if (!take_source(result) && !take_links(result))
+        if (!take_source(result) && !take_links(result) && !take_start_focus(result))
             take_media(result);
     };
     on_accessibility_tree_changed = [this](u64 base_sequence, u64 sequence, WebView::EncodedAccessibilityTreeDelta encoded) {
@@ -621,6 +621,26 @@ bool TetronView::take_links(WebView::DebuggerValue const& result)
         handle_message(msg);
         msg.kind = TETRON_MSG_MOUSE_UP;
         handle_message(msg);
+    }
+    return true;
+}
+
+// The search box has autofocus, but the engine acts on that some time after the
+// page has loaded: keys sent at once could come first and be lost.
+void TetronView::request_start_focus()
+{
+    m_waiting_keys = Vector<tetron_msg> {};
+    js_console_input("(()=>{const e=document.querySelector('[autofocus]');if(e)e.focus();return '\\u0001tetron-start-focus'})()"_string);
+}
+
+bool TetronView::take_start_focus(WebView::DebuggerValue const& result)
+{
+    if (result.type != WebView::DebuggerValueType::String || result.text.to_utf8() != "\x01tetron-start-focus"sv)
+        return false;
+    auto keys = exchange(m_waiting_keys, {});
+    if (keys.has_value()) {
+        for (auto const& key : *keys)
+            handle_message(key);
     }
     return true;
 }
@@ -1604,6 +1624,11 @@ static KeyCode key_code(i32 key, u32 code_point)
 
 void TetronView::handle_message(tetron_msg const& msg)
 {
+    // (A key has no text pointer, so the message can be kept.)
+    if (msg.kind == TETRON_MSG_KEY && m_waiting_keys.has_value()) {
+        m_waiting_keys->append(msg);
+        return;
+    }
     // Input can move content (a wheel scrolls smoothly for a while).
     mark_moving();
     Gfx::IntPoint position { msg.x, msg.y };
@@ -1626,7 +1651,11 @@ void TetronView::handle_message(tetron_msg const& msg)
     }
 
     switch (msg.kind) {
+    case TETRON_MSG_FOCUS_START:
+        request_start_focus();
+        break;
     case TETRON_MSG_NAVIGATE:
+        m_waiting_keys.clear();
         if (auto url = WebView::sanitize_url(StringView { msg.text, strlen(msg.text) }, WebView::Application::settings().search_engine_settings().engine); url.has_value())
             load_from_browser_ui(*url);
         break;

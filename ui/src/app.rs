@@ -64,6 +64,7 @@ pub mod kind {
     pub const SEARCH: u32 = 25;
     pub const LINKS: u32 = 26;
     pub const LINK_CLICK: u32 = 27;
+    pub const FOCUS_START: u32 = 28;
 }
 
 /// TETRON_MSG_FIND's a: search for the text, the next or previous match, end.
@@ -641,8 +642,12 @@ impl App {
         }
         // The start page is there: its search box gets the keys typed so far.
         if tab == self.active && !loading && self.page().url != "about:blank" {
-            let keys = self.held_keys.take().unwrap_or_default();
-            self.outbox.extend(keys);
+            if let Some(keys) = self.held_keys.take() {
+                if self.page().url == self.start_url {
+                    self.send(Msg { kind: kind::FOCUS_START, ..Default::default() });
+                }
+                self.outbox.extend(keys);
+            }
         }
     }
 
@@ -2037,7 +2042,7 @@ mod tests {
         app.set_page_state(1, url.clone(), "Start".into(), true, false, false);
         assert!(app.take_messages().is_empty());
         app.set_page_state(1, url.clone(), "Start".into(), false, false, false);
-        assert_eq!(app.take_messages(), [key('h'), key('i')]);
+        assert_eq!(app.take_messages(), [Msg { kind: kind::FOCUS_START, ..Default::default() }, key('h'), key('i')]);
         app.handle(Input::Key { ch: '!', key: Key::None, mods: 0 });
         assert_eq!(app.take_messages(), [key('!')]);
         // No search engine, no search box: the address field has them.
