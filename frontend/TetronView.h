@@ -112,6 +112,9 @@ private:
         u32 id;
     };
     Vector<Media> m_media;
+    // Boxes drawn over the page (an open menu), in CSS pixels: the text under
+    // them is not shown.
+    Vector<Gfx::IntRect> m_covering_boxes;
     bool m_media_in_flight { false };
     // Text and media are asked for again with a frame only when something on
     // the page may have moved (see mark_moving); until then a frame goes out

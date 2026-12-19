@@ -254,6 +254,12 @@ String settings_script()
     return MUST(String::formatted(
         "(()=>{{const tab=document.querySelector('#tab-advanced');"
         "if(!tab||document.querySelector('#tetron-gpu'))return;const data={};"
+        // In cell fonts the section names are a little wider than the sidebar.
+        // Its scrollbar then lay over the last one, Advanced, and took the
+        // clicks. In a narrow terminal, where the sections are a row, they
+        // wrap instead of running off the right edge.
+        "const css=new CSSStyleSheet();css.replaceSync('.tab-bar{{overflow:hidden!important;flex-wrap:wrap!important}}');"
+        "document.adoptedStyleSheets=[...document.adoptedStyleSheets,css];"
         "tab.insertAdjacentHTML('afterbegin',"
         "'<h3 class=\"card-title\">tetron-ladybird</h3><div class=\"card\"><div class=\"card-body\">"
         "<div class=\"card-group inline-container control-row\"><label for=\"tetron-gpu\">"
