@@ -16,6 +16,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use crate::app::{App, Msg};
+use crate::share::Share;
 use crate::input::{Input, Parser};
 use crate::gfx::Color;
 use crate::screen::{Frame, Screen, TextChar};
@@ -69,8 +70,10 @@ enum Event {
     Text(u32, Vec<TextChar>),
     Media(u32, Vec<crate::images::MediaRect>),
     PageState { tab: u32, url: String, title: String, loading: bool, back: bool, forward: bool },
-    /// What a tab captures right now: tab, camera, microphone.
-    Capture(u32, bool, bool),
+    /// What a tab captures right now: tab, camera, microphone, desktop.
+    Capture(u32, bool, bool, bool),
+    /// The shared desktop: tab, whether the text is a line of it or its end.
+    Screen(u32, bool, Option<String>),
     TabOpened(u32, bool),
     TabActivated(u32),
     TabClosed(u32),
@@ -116,6 +119,8 @@ pub struct TetronUi {
     last_text: Option<CString>,
     /// The engine's profile name, None for private mode (see profile.rs).
     engine_profile: Option<CString>,
+    /// The desktop being shared with a tab (share.rs).
+    share: Option<Share>,
     /// Held while running: tells a second window on the same profile.
     _profile_lock: Option<std::fs::File>,
 }
@@ -422,7 +427,8 @@ pub extern "C" fn tetron_ui_start(terminal_fd: c_int, wake_fd: c_int, argc: c_in
                     Event::Text(tab, text) => app.set_text(tab, text),
                     Event::Media(tab, media) => app.set_media(tab, media),
                     Event::PageState { tab, url, title, loading, back, forward } => app.set_page_state(tab, url, title, loading, back, forward),
-                    Event::Capture(tab, camera, microphone) => app.set_capture(tab, camera, microphone),
+                    Event::Capture(tab, camera, microphone, screen) => app.set_capture(tab, camera, microphone, screen),
+                    Event::Screen(tab, data, text) => app.screen_stream(tab, data, text),
                     Event::TabOpened(tab, active) => app.tab_opened(tab, active),
                     Event::TabActivated(tab) => app.tab_activated(tab),
                     Event::TabClosed(tab) => app.tab_closed(tab),
@@ -484,6 +490,7 @@ pub extern "C" fn tetron_ui_start(terminal_fd: c_int, wake_fd: c_int, argc: c_in
         images: graphics == Graphics::Kitty,
         last_text: None,
         engine_profile: profile.engine_name().and_then(|n| CString::new(n).ok()),
+        share: None,
         _profile_lock: profile_lock,
     }))
 }
@@ -502,6 +509,9 @@ pub extern "C" fn tetron_ui_stop(ptr: *mut TetronUi) {
         return;
     }
     let mut ui = unsafe { Box::from_raw(ptr) };
+    if let Some(share) = ui.share.take() {
+        share.finish();
+    }
     send(&ui, Event::Stop);
     if let Some(thread) = ui.ui_thread.take() {
         let _ = thread.join();
@@ -747,6 +757,9 @@ pub extern "C" fn tetron_ui_tab_activated(ptr: *mut TetronUi, tab: u32) {
 #[no_mangle]
 pub extern "C" fn tetron_ui_tab_closed(ptr: *mut TetronUi, tab: u32) {
     let Some(ui) = ui(ptr) else { return };
+    if let Some(share) = ui.share.as_ref().filter(|s| s.tab == tab) {
+        share.end();
+    }
     send(ui, Event::TabClosed(tab));
 }
 
@@ -777,9 +790,41 @@ pub extern "C" fn tetron_ui_context_menu(ptr: *mut TetronUi, tab: u32, menu: *co
 }
 
 #[no_mangle]
-pub extern "C" fn tetron_ui_capture(ptr: *mut TetronUi, tab: u32, camera: bool, microphone: bool) {
+pub extern "C" fn tetron_ui_capture(ptr: *mut TetronUi, tab: u32, camera: bool, microphone: bool, screen: bool) {
     let Some(ui) = ui(ptr) else { return };
-    send(ui, Event::Capture(tab, camera, microphone));
+    send(ui, Event::Capture(tab, camera, microphone, screen));
+}
+
+#[no_mangle]
+pub extern "C" fn tetron_ui_screen_available() -> bool {
+    crate::share::available()
+}
+
+#[no_mangle]
+pub extern "C" fn tetron_ui_screen_start(ptr: *mut TetronUi, tab: u32) -> bool {
+    let Some(ui) = ui(ptr) else { return false };
+    if ui.share.as_ref().is_some_and(|s| s.running()) {
+        return false;
+    }
+    let events = Mutex::new(ui.events.lock().unwrap().clone());
+    ui.share = Some(Share::start(tab, move |line| {
+        let event = match line {
+            Ok(line) => Event::Screen(tab, true, Some(line)),
+            Err(error) => Event::Screen(tab, false, error),
+        };
+        let _ = events.lock().unwrap().send(event);
+    }));
+    true
+}
+
+#[no_mangle]
+pub extern "C" fn tetron_ui_screen_stop(ptr: *mut TetronUi, tab: u32) {
+    let Some(ui) = ui(ptr) else { return };
+    // Its thread tells tetron-wm, then sends the end. The share stays until
+    // then, so that a new one does not start before the old one is gone.
+    if let Some(share) = ui.share.as_ref().filter(|s| s.tab == tab) {
+        share.end();
+    }
 }
 
 #[no_mangle]

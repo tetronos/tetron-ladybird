@@ -1,0 +1,22 @@
+diff --git a/Libraries/LibWeb/DOM/Document.cpp b/Libraries/LibWeb/DOM/Document.cpp
+index 2ebeb1828..c022c8231 100644
+--- a/Libraries/LibWeb/DOM/Document.cpp
++++ b/Libraries/LibWeb/DOM/Document.cpp
+@@ -263,6 +264,7 @@
+ #include <LibWeb/UIEvents/Touch.h>
+ #include <LibWeb/ViewTransition/ViewTransition.h>
+ #include <LibWeb/WebDriver/BiDi/BiDi.h>
++#include <LibWeb/WebDriver/BiDi/Script.h>
+ #include <LibWeb/WebIDL/AbstractOperations.h>
+ #include <LibWeb/WebIDL/DOMException.h>
+ #include <LibWeb/WebIDL/ExceptionOr.h>
+@@ -8002,6 +8030,9 @@ void Document::update_for_history_step_application(NonnullRefPtr<HTML::SessionHi
+                 //         active in its navigable and before scripts may run for it.
+                 WebDriver::BiDi::document_is_ready_for_scripts(*this);
+             }
++        } else if (!WebDriver::BiDi::session_state().preload_scripts.is_empty()) {
++            // tetron-ladybird: scripts the browser gives to pages itself, without a WebDriver session.
++            WebDriver::BiDi::run_webdriver_bidi_preload_scripts(relevant_settings_object());
+         }
+ 
+         // 3. If scrollingBlockedInNewDocument is false, try to scroll to the fragment for document.

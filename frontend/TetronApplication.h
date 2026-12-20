@@ -11,6 +11,7 @@
 #include <LibWebView/Application.h>
 #include <LibWebView/HistoryStore.h>
 
+#include "ScreenShare.h"
 #include "GpuSetting.h"
 #include "Browser.h"
 #include "History.h"
@@ -30,6 +31,15 @@ public:
 
     void set_ui(tetron_ui* ui) { m_ui = ui; }
     void set_browser(Browser* browser) { m_browser = browser; }
+
+    // Asked each time a page process is about to be launched, which is why it
+    // is used here: there is no other notice of a new one.
+    virtual bool should_capture_web_content_output() const override
+    {
+        if (tetron_ui_screen_available())
+            ScreenShare::install_in_page_processes();
+        return WebView::Application::should_capture_web_content_output();
+    }
 
     // A blank tab for Ladybird to load a navigation into (a link opened with
     // a middle click or Ctrl+click goes this way).

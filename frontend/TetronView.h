@@ -57,6 +57,14 @@ private:
     void request_permission(WebView::PermissionPromptRequest const&, WebView::PermissionPromptCallback);
     void show_next_permission_prompt();
     void answer_permission(i32 answer, StringView token);
+    // The tetron-wm desktop for the page (ScreenShare.h).
+    void request_screen();
+    void answer_screen(i32 answer, StringView token);
+    void receive_screen(tetron_msg const&);
+    void push_screen();
+    bool take_screen_state(WebView::DebuggerValue const&);
+    void stop_screen();
+    void send_capture();
     void open_select(Gfx::IntPoint, Vector<Web::HTML::SelectItem> const&);
 
     // Page text comes from the accessibility tree: every text leaf with the
@@ -161,6 +169,16 @@ private:
     u64 m_next_permission_token { 1 };
     bool m_camera_in_use { false };
     bool m_microphone_in_use { false };
+    // A page asked for the desktop: the token of the prompt, 0 for none, and
+    // the site it was. Shown after the prompts for camera and microphone.
+    u64 m_screen_request { 0 };
+    URL::Origin m_screen_origin { URL::Origin::create_opaque() };
+    bool m_screen_shared { false };
+    // Lines of the desktop for the page, while it still draws the last ones.
+    Vector<ByteString> m_screen_lines;
+    size_t m_screen_lines_size { 0 };
+    bool m_screen_push_in_flight { false };
+    RefPtr<Core::Timer> m_screen_check;
     // The image the last context menu was opened on and its type, so "Save
     // image" can name the file when the URL has no name or extension.
     ByteString m_menu_image_url;

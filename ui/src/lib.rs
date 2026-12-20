@@ -17,6 +17,7 @@ pub mod output;
 pub mod pager;
 pub mod profile;
 pub mod screen;
+pub mod share;
 pub mod suggest;
 pub mod term;
 

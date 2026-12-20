@@ -29,6 +29,7 @@
 #include "Browser.h"
 #include "GpuSetting.h"
 #include "History.h"
+#include "ScreenShare.h"
 #include "TetronView.h"
 
 #include <time.h>
@@ -104,6 +105,8 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
         send_page_state();
     };
     on_top_level_navigation_commit = [this] {
+        // Another page: it was not asked for this one.
+        stop_screen();
         mark_moving(1000);
         apply_cell_fonts();
         apply_placeholder_names();
@@ -141,7 +144,7 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
         deliver_when_ready();
     };
     on_received_js_console_result = [this](WebView::DebuggerValue result) {
-        if (!take_source(result) && !take_links(result) && !take_start_focus(result))
+        if (!take_screen_state(result) && !take_source(result) && !take_links(result) && !take_start_focus(result))
             take_media(result);
     };
     on_accessibility_tree_changed = [this](u64 base_sequence, u64 sequence, WebView::EncodedAccessibilityTreeDelta encoded) {
@@ -210,6 +213,19 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
         show_dialog(TETRON_DIALOG_CONFIRM, message.to_utf8().to_byte_string(), nullptr);
     };
     on_request_prompt = [this](Utf16String const& message, Utf16String const& default_) {
+        // Our getDisplayMedia(), not a dialog. The page waits for this answer,
+        // so it gets it now; the user is asked after that.
+        if (message.to_utf8() == ScreenShare::request_marker) {
+            bool asks = tetron_ui_screen_available() && !m_screen_request && !m_screen_shared;
+            Core::deferred_invoke([weak_this = make_weak_ptr<TetronView>(), asks] {
+                if (!weak_this)
+                    return;
+                weak_this->prompt_closed(asks ? Optional<Utf16String> { "ok"_utf16 } : Optional<Utf16String> {});
+                if (asks)
+                    weak_this->request_screen();
+            });
+            return;
+        }
         show_dialog(TETRON_DIALOG_PROMPT, message.to_utf8().to_byte_string(), default_.to_utf8().to_byte_string().characters());
     };
     on_request_file_picker = [this](Web::HTML::FileFilter const& filter, Web::HTML::AllowMultipleFiles multiple) {
@@ -241,7 +257,7 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
             m_microphone_in_use = visible;
         else
             return;
-        tetron_ui_capture(m_ui, m_id, m_camera_in_use, m_microphone_in_use);
+        send_capture();
     };
 }
 
@@ -267,8 +283,16 @@ void TetronView::request_permission(WebView::PermissionPromptRequest const& requ
 
 void TetronView::show_next_permission_prompt()
 {
-    if (m_dialog.has_value() || m_permission_prompts.is_empty())
+    if (m_dialog.has_value())
         return;
+    if (m_permission_prompts.is_empty()) {
+        if (!m_screen_request || m_screen_shared)
+            return;
+        m_dialog = TETRON_DIALOG_SHARE;
+        auto message = ByteString::formatted("{} wants to see your whole desktop.\nIt gets everything tetron-wm shows, in all windows, until you stop it.", m_screen_origin.serialize());
+        tetron_ui_dialog(m_ui, m_id, TETRON_DIALOG_SHARE, message.characters(), ByteString::number(m_screen_request).characters());
+        return;
+    }
     auto const& prompt = m_permission_prompts.first();
     auto const& request = prompt.request;
     bool camera = request.name == Web::Permissions::PermissionName::Camera;
@@ -310,6 +334,121 @@ void TetronView::answer_permission(i32 answer, StringView token)
         outcome = Web::Permissions::PromptOutcome::Block;
     prompt.on_outcome(outcome);
     show_next_permission_prompt();
+}
+
+void TetronView::send_capture()
+{
+    tetron_ui_capture(m_ui, m_id, m_camera_in_use, m_microphone_in_use, m_screen_shared);
+}
+
+void TetronView::request_screen()
+{
+    m_screen_request = m_next_permission_token++;
+    m_screen_origin = url().origin();
+    show_next_permission_prompt();
+}
+
+void TetronView::answer_screen(i32 answer, StringView token)
+{
+    if (m_dialog != TETRON_DIALOG_SHARE || !m_screen_request || ByteString::number(m_screen_request) != token)
+        return;
+    m_dialog = {};
+    m_screen_request = 0;
+    // Asked for one site, so only for that one.
+    if (answer != 1 || !url().origin().is_same_origin(m_screen_origin)) {
+        run_javascript(ScreenShare::refuse("Permission denied"sv));
+    } else if (!tetron_ui_screen_start(m_ui, m_id)) {
+        run_javascript(ScreenShare::refuse("The desktop is shared already"sv));
+        tetron_ui_notice(m_ui, "the desktop is shared already");
+    } else {
+        m_screen_shared = true;
+        send_capture();
+        // Asks the page once a second if it still uses the picture, also when
+        // nothing changes on the desktop.
+        m_screen_check = Core::Timer::create_repeating(AK::Duration::from_milliseconds(1000), [this] { push_screen(); });
+        m_screen_check->start();
+    }
+    show_next_permission_prompt();
+}
+
+// A line of the desktop, or its end.
+void TetronView::receive_screen(tetron_msg const& msg)
+{
+    if (!m_screen_shared)
+        return;
+    if (msg.a == 0) {
+        if (msg.text) {
+            auto notice = ByteString::formatted("sharing the desktop: {}", msg.text);
+            tetron_ui_notice(m_ui, notice.characters());
+            // Still waiting for a first picture: the page learns why.
+            run_javascript(ScreenShare::refuse(StringView { msg.text, strlen(msg.text) }));
+        }
+        stop_screen();
+        return;
+    }
+    if (!msg.text)
+        return;
+    m_screen_lines.append(msg.text);
+    m_screen_lines_size += m_screen_lines.last().length();
+    // A page that has not drawn for this long does not draw any more.
+    if (m_screen_lines_size > 16 * MiB) {
+        tetron_ui_notice(m_ui, "sharing the desktop: the page does not answer, stopped");
+        stop_screen();
+        return;
+    }
+    if (!m_screen_push_in_flight)
+        push_screen();
+}
+
+// What has come since the page drew the last time, all at once.
+void TetronView::push_screen()
+{
+    if (!m_screen_shared || m_screen_push_in_flight)
+        return;
+    m_screen_push_in_flight = true;
+    js_console_input(ScreenShare::push(m_screen_lines));
+    m_screen_lines.clear();
+    m_screen_lines_size = 0;
+}
+
+bool TetronView::take_screen_state(WebView::DebuggerValue const& result)
+{
+    if (result.type != WebView::DebuggerValueType::String)
+        return false;
+    auto text = result.text.to_utf8();
+    if (!text.bytes_as_string_view().starts_with(ScreenShare::state_marker))
+        return false;
+    m_screen_push_in_flight = false;
+    if (!m_screen_shared)
+        return true;
+    if (text.bytes_as_string_view().substring_view(ScreenShare::state_marker.length()) != "1"sv)
+        stop_screen();
+    else if (!m_screen_lines.is_empty())
+        push_screen();
+    return true;
+}
+
+// The end, whoever wants it: the user, the page, the stream, another page.
+void TetronView::stop_screen()
+{
+    if (m_screen_request) {
+        m_screen_request = 0;
+        if (m_dialog == TETRON_DIALOG_SHARE) {
+            m_dialog = {};
+            tetron_ui_dialog(m_ui, m_id, TETRON_DIALOG_NONE, nullptr, nullptr);
+            show_next_permission_prompt();
+        }
+    }
+    if (!m_screen_shared)
+        return;
+    m_screen_shared = false;
+    m_screen_check = nullptr;
+    m_screen_lines.clear();
+    m_screen_lines_size = 0;
+    m_screen_push_in_flight = false;
+    tetron_ui_screen_stop(m_ui, m_id);
+    run_javascript(ScreenShare::end());
+    send_capture();
 }
 
 // The list of a <select>, flattened: a group is its heading, then its options.
@@ -1820,12 +1959,16 @@ void TetronView::handle_message(tetron_msg const& msg)
         break;
     }
     case TETRON_MSG_DIALOG: {
+        if (msg.b == TETRON_DIALOG_SHARE) {
+            answer_screen(msg.a, StringView { msg.text ? msg.text : "", msg.text ? strlen(msg.text) : 0 });
+            break;
+        }
         if (msg.b == TETRON_DIALOG_PERMISSION) {
             answer_permission(msg.a, StringView { msg.text ? msg.text : "", msg.text ? strlen(msg.text) : 0 });
             break;
         }
         // Only the dialog the page is waiting for is answered.
-        if (m_dialog == TETRON_DIALOG_PERMISSION)
+        if (m_dialog == TETRON_DIALOG_PERMISSION || m_dialog == TETRON_DIALOG_SHARE)
             break;
         bool ok = msg.a != 0;
         auto kind = exchange(m_dialog, Optional<u32> {});
@@ -1840,6 +1983,12 @@ void TetronView::handle_message(tetron_msg const& msg)
         show_next_permission_prompt();
         break;
     }
+    case TETRON_MSG_SCREEN:
+        receive_screen(msg);
+        break;
+    case TETRON_MSG_SCREEN_STOP:
+        stop_screen();
+        break;
     case TETRON_MSG_SELECT:
         select_dropdown_closed(msg.a >= 0 ? Optional<u32> { static_cast<u32>(msg.a) } : Optional<u32> {});
         break;
