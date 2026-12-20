@@ -174,6 +174,10 @@ void tetron_ui_frame(tetron_ui*, uint32_t tab, uint8_t const* bgra, uint32_t wid
 /* What the status and tab lines show for a tab. Strings are copied. */
 void tetron_ui_page_state(tetron_ui*, uint32_t tab, char const* url, char const* title, bool loading, bool can_go_back, bool can_go_forward);
 
+/* Whether a tab uses the camera and the microphone right now. The UI shows it
+ * in its own rows, where no page can draw. */
+void tetron_ui_capture(tetron_ui*, uint32_t tab, bool camera, bool microphone);
+
 /* The link under the mouse, or NULL when none. */
 void tetron_ui_hovered_link(tetron_ui*, uint32_t tab, char const* url);
 
@@ -300,6 +304,20 @@ enum tetron_dialog_kind {
     TETRON_DIALOG_PROMPT = 2,
     TETRON_DIALOG_FILE = 3,  /* <input type=file>: one file */
     TETRON_DIALOG_FILES = 4, /* <input type=file multiple>: one or more */
+    /* A site asks for the camera or the microphone. default_text is a token
+     * that comes back as the answer's text, so a late answer to a prompt that
+     * is gone never counts for another one. The answer has b = this kind and
+     * a = a tetron_permission_answer. */
+    TETRON_DIALOG_PERMISSION = 5,
+    /* Not a dialog: takes the tab's dialog away without an answer. */
+    TETRON_DIALOG_NONE = 6,
+};
+
+enum tetron_permission_answer {
+    TETRON_PERMISSION_NOT_NOW = 0,
+    TETRON_PERMISSION_ONCE = 1,
+    TETRON_PERMISSION_ALWAYS = 2,
+    TETRON_PERMISSION_BLOCK = 3,
 };
 
 void tetron_ui_dialog(tetron_ui*, uint32_t tab, uint32_t kind, char const* message, char const* default_text);
