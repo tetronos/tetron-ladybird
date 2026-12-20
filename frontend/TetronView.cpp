@@ -221,7 +221,7 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
         // Our getDisplayMedia(), not a dialog. The page waits for this answer,
         // so it gets it now; the user is asked after that.
         if (message.to_utf8() == ScreenShare::request_marker) {
-            bool asks = tetron_ui_screen_available() && !m_screen_request && !m_screen_shared;
+            bool asks = (tetron_ui_screen_available() & (TETRON_SCREEN_TETRON_WM | TETRON_SCREEN_WHOLE)) && !m_screen_request && !m_screen_shared;
             Core::deferred_invoke([weak_this = make_weak_ptr<TetronView>(), asks] {
                 if (!weak_this)
                     return;
@@ -300,8 +300,10 @@ void TetronView::show_next_permission_prompt()
         text.appendff("{} wants to see your screen, until you stop it.", m_screen_origin.serialize());
         if (whole)
             text.append("\nWhole screen: everything on it, all programs and messages that come up."sv);
+        else if (sources & TETRON_SCREEN_NEEDS_FFMPEG)
+            text.append("\n(To share the whole screen, install ffmpeg.)"sv);
         if (tetron_wm)
-            text.append("\ntetron-wm only: all its windows, as text, without pictures."sv);
+            text.append("\ntetron-wm only: its desktop and all its windows."sv);
         auto message = text.to_byte_string();
         tetron_ui_dialog(m_ui, m_id, *m_dialog, message.characters(), ByteString::number(m_screen_request).characters());
         return;

@@ -36,7 +36,7 @@ public:
     // is used here: there is no other notice of a new one.
     virtual bool should_capture_web_content_output() const override
     {
-        if (tetron_ui_screen_available())
+        if (tetron_ui_screen_available() & (TETRON_SCREEN_TETRON_WM | TETRON_SCREEN_WHOLE))
             ScreenShare::install_in_page_processes();
         return WebView::Application::should_capture_web_content_output();
     }

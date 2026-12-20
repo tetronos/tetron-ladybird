@@ -32,9 +32,16 @@ settle(stream,message){const p=waiting;waiting=null;if(p)stream?p.resolve(stream
 
 // Draws pictures of the whole screen, or the cells of tetron-wm, on a canvas of the page and gives the page the canvas as a
 // video. The drawing functions are those of the page casttui shows on a
-// Chromecast (~/code/casttui, cells_page.py), where the protocol is described.
+// Chromecast (~/code/casttui, cells_page.py); the protocol, with the pictures
+// that tetron-wm adds for a share, is described in tetron-wm's src/share.rs.
+//
+// Pictures of tetron-wm lie on two more canvases, one under the cells (the
+// wallpaper) and one over them; a cell is put together from its part of each.
 static constexpr StringView painter_script = R"~~~((S=>{if(S.push)return;
 let cv,ctx,cols=0,rows=0,cw=0,ch=0,ox=0,oy=0,grid=[],cur=null,dirty=new Set(),tracks=null;
+// The background that lets the wallpaper through (tetron-wm's TERM_BG).
+const THROUGH=0x030104FF;
+let under=null,over=null,covered=new Set(),list=[],bitmaps=new Map();
 const FONT = '"DejaVu Sans Mono","Noto Sans Mono","Roboto Mono",monospace';
 const hex = v => { const a = v >>> 0; return [a >>> 24, (a >>> 16) & 255, (a >>> 8) & 255, a & 255]; };
 const css = v => { const [r, g, b, a] = hex(v); return a ? "rgb(" + r + "," + g + "," + b + ")" : "#000"; };
@@ -74,9 +81,11 @@ function paint(x, y) {
   let [bg, fg, at, c] = g;
   if (at & 8) { const t = bg; bg = fg; fg = t; }
   const px = ox + x * cw, py = oy + y * ch;
-  ctx.fillStyle = css(bg); ctx.fillRect(px, py, cw, ch);
+  if (bg >>> 0 === THROUGH) { ctx.fillStyle = "#000"; ctx.fillRect(px, py, cw, ch); if (under) ctx.drawImage(under.canvas, px, py, cw, ch, px, py, cw, ch); }
+  else { ctx.fillStyle = css(bg); ctx.fillRect(px, py, cw, ch); }
   paintGlyph(px, py, fg, at, c);
   if (cur && cur.x === x && cur.y === y) { ctx.fillStyle = css(fg); ctx.fillRect(px, py, cw, ch); paintGlyph(px, py, bg, at, c); }
+  if (over && covered.has(y * cols + x)) ctx.drawImage(over.canvas, px, py, cw, ch, px, py, cw, ch);
 }
 
 function paintGlyph(px, py, fg, at, c) {
@@ -110,7 +119,26 @@ function paintGlyph(px, py, fg, at, c) {
 }
 
 
-const begin=m=>{cols=m.cols;rows=m.rows;grid=new Array(cols*rows);cur=null;dirty.clear();
+const flush=()=>{for(const i of dirty)paint(i%cols,(i/cols)|0);const drawn=dirty.size>0;dirty.clear();if(drawn)ready()};
+const cellsOf=(p,f)=>{const [,x,y,w,h]=p;for(let j=Math.max(0,y);j<Math.min(rows,y+h);j++)for(let i=Math.max(0,x);i<Math.min(cols,x+w);i++)f(j*cols+i)};
+const surface=()=>{const c=document.createElement('canvas');c.width=cv.width;c.height=cv.height;return c.getContext('2d')};
+// One picture onto its canvas, if it is decoded: else it is drawn when it is.
+const put=p=>{const b=bitmaps.get(p[0]);if(!b)return;const [,x,y,w,h,src,z]=p,l=z<0?(under||=surface()):(over||=surface());
+const to=[x*cw,y*ch,w*cw,h*ch];if(z>=0)l.clearRect(...to);
+src?l.drawImage(b,...src,...to):l.drawImage(b,...to);cellsOf(p,i=>dirty.add(i))};
+const where=p=>p.slice(1).join();
+const place=next=>{const old=list;list=next;
+// A video: the same places with new pictures, the old ones stay until then.
+if(next.length===old.length&&next.every((p,i)=>where(p)===where(old[i])))next.forEach((p,i)=>{if(p[0]!==old[i][0])put(p)});
+else{for(const l of [under,over])if(l)l.clearRect(0,0,cv.width,cv.height);
+for(const p of old)cellsOf(p,i=>dirty.add(i));covered=new Set();for(const p of next){if(p[6]>=0)cellsOf(p,i=>covered.add(i));cellsOf(p,i=>dirty.add(i));put(p)}}
+const used=new Set(next.map(p=>p[0]));for(const [id,b] of bitmaps)if(!used.has(id)){if(b)b.close();bitmaps.delete(id)}};
+// null while it is decoded. One that came too late for its list is dropped.
+const image=async m=>{bitmaps.set(m.id,null);let b=null;try{b=await createImageBitmap(blob(m.png,'image/png'))}catch(e){return}
+if(!S.push||bitmaps.get(m.id)!==null){b.close();return}
+bitmaps.set(m.id,b);for(const p of list)if(p[0]===m.id)put(p);flush()};
+const begin=m=>{for(const b of bitmaps.values())if(b)b.close();bitmaps=new Map();list=[];under=over=null;covered=new Set();
+cols=m.cols;rows=m.rows;grid=new Array(cols*rows);cur=null;dirty.clear();
 // Whole cells, about as tall as 1080 lines; even sizes, as video needs.
 cw=Math.max(6,Math.floor(Math.min(1920/cols,1080/(rows*2))));ch=cw*2;
 if(!cv){cv=document.createElement('canvas');ctx=cv.getContext('2d',{alpha:false})}
@@ -125,20 +153,21 @@ t.clone=()=>own(clone());tracks.push(t);return t};
 const ready=()=>{if(tracks)return;tracks=[];const stream=cv.captureStream(15);stream.getTracks().forEach(own);if(!S.settle(stream))tracks.forEach(t=>t.stop())};
 // Pictures are decoded one at a time; of those that come meanwhile the newest counts.
 let next=null,busy=false;
-const picture=async data=>{next=data;if(busy)return;busy=true;try{while(next){const b=atob(next),u=new Uint8Array(b.length);next=null;
-for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);
-const p=await createImageBitmap(new Blob([u],{type:'image/jpeg'}));if(!S.push){p.close();break}
+const blob=(data,type)=>{const b=atob(data),u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return new Blob([u],{type})};
+const picture=async data=>{next=data;if(busy)return;busy=true;try{while(next){const b=blob(next,'image/jpeg');next=null;
+const p=await createImageBitmap(b);if(!S.push){p.close();break}
 if(!cv){cv=document.createElement('canvas');ctx=cv.getContext('2d',{alpha:false})}
 if(cv.width!==p.width||cv.height!==p.height){cv.width=p.width;cv.height=p.height}
 ctx.drawImage(p,0,0);p.close();ready()}}catch(e){S.settle(null,'The picture of the screen can not be read')}busy=false};
 S.push=lines=>{for(const line of lines){const m=JSON.parse(line);
 if(m.t==='jpeg'){picture(m.data);continue}
 if(m.t==='hello')begin(m);else if(!cols)continue;
+else if(m.t==='image')image(m);
+else if(m.t==='place')place(m.list);
 else if(m.t==='full'||m.t==='diff')spans(m.spans);
 else if(m.t==='cursor')cursor(m.x==null?null:{x:m.x,y:m.y});}
 // At once, not in an animation frame: a tab in the background has none.
-for(const i of dirty)paint(i%cols,(i/cols)|0);const drawn=dirty.size>0;dirty.clear();
-if(drawn)ready();
+flush();
 return !tracks||tracks.some(t=>t.readyState==='live')?1:0};
 // Ended from outside: the page is told, as it is when a user stops sharing.
 S.end=()=>{for(const t of tracks||[])if(t.readyState==='live'){t.stop();t.dispatchEvent(new Event('ended'))}
