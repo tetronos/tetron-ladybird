@@ -204,16 +204,13 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
             });
             return;
         }
-        m_dialog = TETRON_DIALOG_ALERT;
-        tetron_ui_dialog(m_ui, m_id, TETRON_DIALOG_ALERT, message.to_utf8().to_byte_string().characters(), nullptr);
+        show_dialog(TETRON_DIALOG_ALERT, message.to_utf8().to_byte_string(), nullptr);
     };
     on_request_confirm = [this](Utf16String const& message) {
-        m_dialog = TETRON_DIALOG_CONFIRM;
-        tetron_ui_dialog(m_ui, m_id, TETRON_DIALOG_CONFIRM, message.to_utf8().to_byte_string().characters(), nullptr);
+        show_dialog(TETRON_DIALOG_CONFIRM, message.to_utf8().to_byte_string(), nullptr);
     };
     on_request_prompt = [this](Utf16String const& message, Utf16String const& default_) {
-        m_dialog = TETRON_DIALOG_PROMPT;
-        tetron_ui_dialog(m_ui, m_id, TETRON_DIALOG_PROMPT, message.to_utf8().to_byte_string().characters(), default_.to_utf8().to_byte_string().characters());
+        show_dialog(TETRON_DIALOG_PROMPT, message.to_utf8().to_byte_string(), default_.to_utf8().to_byte_string().characters());
     };
     on_request_file_picker = [this](Web::HTML::FileFilter const& filter, Web::HTML::AllowMultipleFiles multiple) {
         open_file_picker(filter, multiple == Web::HTML::AllowMultipleFiles::Yes);
@@ -221,6 +218,98 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
     on_request_select_dropdown = [this](Gfx::IntPoint position, i32, Vector<Web::HTML::SelectItem> items) {
         open_select(position, items);
     };
+    // Camera and microphone: the user decides. Without this the engine
+    // refuses every request.
+    on_request_permission = [this](WebView::PermissionPromptRequest const& request, WebView::PermissionPromptCallback on_outcome) {
+        request_permission(request, move(on_outcome));
+    };
+    // The page went away or took its request back: the prompt goes with it.
+    // The engine has answered the request itself.
+    on_cancel_permission_prompt = [this](WebView::PermissionPromptRequest const& request) {
+        bool was_shown = m_dialog == TETRON_DIALOG_PERMISSION && !m_permission_prompts.is_empty() && m_permission_prompts.first().request.is_same_request_as(request);
+        m_permission_prompts.remove_first_matching([&](auto const& prompt) { return prompt.request.is_same_request_as(request); });
+        if (!was_shown)
+            return;
+        m_dialog = {};
+        tetron_ui_dialog(m_ui, m_id, TETRON_DIALOG_NONE, nullptr, nullptr);
+        show_next_permission_prompt();
+    };
+    on_tab_indicator_change = [this](WebView::TabIndicator indicator, bool visible) {
+        if (indicator == WebView::TabIndicator::UsingCamera)
+            m_camera_in_use = visible;
+        else if (indicator == WebView::TabIndicator::UsingMicrophone)
+            m_microphone_in_use = visible;
+        else
+            return;
+        tetron_ui_capture(m_ui, m_id, m_camera_in_use, m_microphone_in_use);
+    };
+}
+
+// A dialog of the page. The UI shows it in place of a permission prompt, which
+// waits in m_permission_prompts and comes up again after the answer.
+void TetronView::show_dialog(u32 kind, ByteString const& message, char const* default_text)
+{
+    m_dialog = kind;
+    tetron_ui_dialog(m_ui, m_id, kind, message.characters(), default_text);
+}
+
+void TetronView::request_permission(WebView::PermissionPromptRequest const& request, WebView::PermissionPromptCallback on_outcome)
+{
+    // Location and notifications stay refused, as they were: nothing here
+    // could show a notification.
+    if (request.name != Web::Permissions::PermissionName::Camera && request.name != Web::Permissions::PermissionName::Microphone) {
+        on_outcome(Web::Permissions::PromptOutcome::Cancelled);
+        return;
+    }
+    m_permission_prompts.append({ m_next_permission_token++, request, move(on_outcome) });
+    show_next_permission_prompt();
+}
+
+void TetronView::show_next_permission_prompt()
+{
+    if (m_dialog.has_value() || m_permission_prompts.is_empty())
+        return;
+    auto const& prompt = m_permission_prompts.first();
+    auto const& request = prompt.request;
+    bool camera = request.name == Web::Permissions::PermissionName::Camera;
+    auto device = camera ? "camera"sv : "microphone"sv;
+    // The site the decision is kept for, not the page's own words: a frame
+    // asks in the name of the page it is in.
+    auto site = request.is_file ? "This file"_string : request.top_level_origin.serialize();
+    StringBuilder message;
+    if (request.kind == WebView::PermissionPromptKind::SystemDeniedNotice) {
+        message.appendff("{} asked for your {}, but the system does not let this terminal use it. Allow it in the system settings.", site, device);
+    } else {
+        message.appendff("{} wants to use your {}.", site, device);
+        // With several cameras, the one it gets. The page can offer the others.
+        for (auto const& offered : request.devices) {
+            if (offered.is_default)
+                message.appendff("\n{}", offered.label);
+        }
+    }
+    m_dialog = TETRON_DIALOG_PERMISSION;
+    auto token = ByteString::number(prompt.token);
+    tetron_ui_dialog(m_ui, m_id, TETRON_DIALOG_PERMISSION, message.to_byte_string().characters(), token.characters());
+    did_show_permission_prompt(request);
+}
+
+void TetronView::answer_permission(i32 answer, StringView token)
+{
+    // An answer to a prompt that is gone, or covered by a dialog of the page
+    // since, decides nothing.
+    if (m_dialog != TETRON_DIALOG_PERMISSION || m_permission_prompts.is_empty() || ByteString::number(m_permission_prompts.first().token) != token)
+        return;
+    m_dialog = {};
+    auto prompt = m_permission_prompts.take_first();
+    auto outcome = Web::Permissions::PromptOutcome::Dismissed;
+    if (answer == TETRON_PERMISSION_ONCE)
+        outcome = Web::Permissions::PromptOutcome::AllowOnce;
+    else if (answer == TETRON_PERMISSION_ALWAYS)
+        outcome = Web::Permissions::PromptOutcome::AllowAlways;
+    else if (answer == TETRON_PERMISSION_BLOCK)
+        outcome = Web::Permissions::PromptOutcome::Block;
+    prompt.on_outcome(outcome);
+    show_next_permission_prompt();
 }
 
 // The list of a <select>, flattened: a group is its heading, then its options.
@@ -665,8 +754,7 @@ void TetronView::open_file_picker(Web::HTML::FileFilter const& filter, bool mult
         message.appendff("\nThe page asks for {}.", ByteString::join(", "sv, accepts));
     message.append("\nTab completes; ~ is your home folder."sv);
     auto kind = multiple ? TETRON_DIALOG_FILES : TETRON_DIALOG_FILE;
-    m_dialog = kind;
-    tetron_ui_dialog(m_ui, m_id, kind, message.to_byte_string().characters(), nullptr);
+    show_dialog(kind, message.to_byte_string(), nullptr);
 }
 
 // The UI's answer: absolute paths, one per line. A file that can not be read
@@ -1732,7 +1820,13 @@ void TetronView::handle_message(tetron_msg const& msg)
         break;
     }
     case TETRON_MSG_DIALOG: {
+        if (msg.b == TETRON_DIALOG_PERMISSION) {
+            answer_permission(msg.a, StringView { msg.text ? msg.text : "", msg.text ? strlen(msg.text) : 0 });
+            break;
+        }
         // Only the dialog the page is waiting for is answered.
+        if (m_dialog == TETRON_DIALOG_PERMISSION)
+            break;
         bool ok = msg.a != 0;
         auto kind = exchange(m_dialog, Optional<u32> {});
         if (kind == TETRON_DIALOG_ALERT)
@@ -1743,6 +1837,7 @@ void TetronView::handle_message(tetron_msg const& msg)
             prompt_closed(ok ? Optional<Utf16String> { Utf16String::from_utf8(StringView { msg.text ? msg.text : "", msg.text ? strlen(msg.text) : 0 }) } : Optional<Utf16String> {});
         else if (kind == TETRON_DIALOG_FILE || kind == TETRON_DIALOG_FILES)
             file_picker_closed(ok && msg.text ? read_selected_files(StringView { msg.text, strlen(msg.text) }) : Vector<Web::HTML::SelectedFile> {});
+        show_next_permission_prompt();
         break;
     }
     case TETRON_MSG_SELECT:

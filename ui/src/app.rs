@@ -103,6 +103,9 @@ const TABS_BG: Color = Color::new(210, 210, 210);
 const PROFILE_BG: Color = Color::new(190, 210, 240);
 const PRIVATE_BG: Color = Color::new(90, 40, 130);
 const PRIVATE_FG: Color = Color::new(255, 255, 255);
+/// A page uses the camera or the microphone.
+const CAPTURE_BG: Color = Color::new(190, 20, 20);
+const CAPTURE_FG: Color = Color::new(255, 255, 255);
 const TAB_BG: Color = Color::new(232, 232, 232);
 const TAB_FG: Color = Color::new(90, 90, 90);
 const TAB_ACTIVE_BG: Color = Color::new(165, 165, 165);
@@ -136,6 +139,8 @@ enum Button {
     FindClose,
     DialogOk,
     DialogCancel,
+    /// An answer of a permission prompt: its place in dialog::PERMISSION_ANSWERS.
+    Permission(usize),
 }
 
 #[derive(Default)]
@@ -146,6 +151,9 @@ struct Page {
     can_go_back: bool,
     can_go_forward: bool,
     hovered_link: Option<String>,
+    /// The page uses the camera, the microphone.
+    camera: bool,
+    microphone: bool,
 }
 
 /// The x of a drag point at a cell's edge: `middle` is the cell's middle,
@@ -235,6 +243,10 @@ struct Dialog {
     editor: Editor,
     /// File upload: the names Tab found, or what is wrong with the paths.
     hint: String,
+    /// Permission prompt: the button with the focus, and the token the answer
+    /// carries back.
+    focus: usize,
+    token: String,
 }
 
 /// Link labels, from Alt+J or Alt+K until a pick or Esc. The engine is asked
@@ -651,6 +663,26 @@ impl App {
         }
     }
 
+    /// The tab started or stopped using the camera or the microphone.
+    pub fn set_capture(&mut self, tab: u32, camera: bool, microphone: bool) {
+        if let Some(page) = self.page_of(tab) {
+            page.camera = camera;
+            page.microphone = microphone;
+        }
+    }
+
+    /// What the tabs, also those in the background, capture now. None: nothing.
+    fn capture_label(&self) -> Option<&'static str> {
+        let camera = self.tabs.iter().any(|(_, p)| p.camera);
+        let microphone = self.tabs.iter().any(|(_, p)| p.microphone);
+        match (camera, microphone) {
+            (true, true) => Some(" ● camera, mic "),
+            (true, false) => Some(" ● camera "),
+            (false, true) => Some(" ● mic "),
+            (false, false) => None,
+        }
+    }
+
     pub fn set_hovered_link(&mut self, url: Option<String>) {
         let active = self.active;
         if let Some(page) = self.page_of(active) {
@@ -711,12 +743,17 @@ impl App {
     /// A page dialog for `tab` (alert, confirm, prompt). The page waits.
     pub fn dialog(&mut self, tab: u32, kind: u32, message: String, default: String) {
         self.dialogs.retain(|d| d.tab != tab);
+        if kind == dialog::NONE {
+            return;
+        }
+        // A permission prompt has no field: its default text is the token.
+        let (default, token) = if kind == dialog::PERMISSION { (String::new(), default) } else { (default, String::new()) };
         // A file path starts in the home folder, ready for more typing or Tab.
         let file = dialog::is_file(kind);
         let default = if file && default.is_empty() { "~/".to_owned() } else { default };
         let text: Vec<char> = default.chars().collect();
         let editor = Editor { cursor: text.len(), selected: !file && !text.is_empty(), text };
-        self.dialogs.push(Dialog { tab, kind, message, editor, hint: String::new() });
+        self.dialogs.push(Dialog { tab, kind, message, editor, hint: String::new(), focus: 0, token });
         if tab == self.active {
             self.close_menu();
             self.links = None;
@@ -738,6 +775,11 @@ impl App {
     fn answer_dialog(&mut self, ok: bool) {
         let tab = self.active;
         let Some(i) = self.dialogs.iter().position(|d| d.tab == tab) else { return };
+        if self.dialogs[i].kind == dialog::PERMISSION {
+            // Enter takes the button with the focus, Esc decides nothing.
+            let answer = if ok { self.dialogs[i].focus } else { 0 };
+            return self.answer_permission(answer);
+        }
         let d = &mut self.dialogs[i];
         let mut text = None;
         if ok && d.kind == dialog::PROMPT {
@@ -755,14 +797,30 @@ impl App {
         self.send(Msg { kind: kind::DIALOG, tab, a: ok as i32, text, ..Default::default() });
     }
 
+    /// Answer the active tab's permission prompt with a button of
+    /// dialog::PERMISSION_ANSWERS.
+    fn answer_permission(&mut self, button: usize) {
+        let tab = self.active;
+        let Some(i) = self.dialogs.iter().position(|d| d.tab == tab && d.kind == dialog::PERMISSION) else { return };
+        let token = self.dialogs.remove(i).token;
+        let a = dialog::PERMISSION_ANSWERS[button].1;
+        self.send(Msg { kind: kind::DIALOG, tab, a, b: dialog::PERMISSION as i32, text: Some(token), ..Default::default() });
+    }
+
     /// Keys while the active tab has a dialog: Enter is OK, Esc Cancel, the
-    /// field takes the editing keys, Tab completes a file path. False for
-    /// other keys.
+    /// field takes the editing keys, Tab completes a file path, and Tab and
+    /// the arrows move between a permission prompt's buttons. False for other
+    /// keys.
     fn dialog_key(&mut self, ch: char, key: Key, mods: u32) -> bool {
         let Some(dialog) = self.active_dialog() else { return false };
         match key {
             Key::Enter => self.answer_dialog(true),
             Key::Escape => self.answer_dialog(false),
+            Key::Tab | Key::Left | Key::Right if dialog.kind == dialog::PERMISSION => {
+                let count = dialog::PERMISSION_ANSWERS.len();
+                let back = key == Key::Left || (key == Key::Tab && mods & input::SHIFT != 0);
+                dialog.focus = (dialog.focus + if back { count - 1 } else { 1 }) % count;
+            }
             Key::Tab if dialog::is_file(dialog.kind) => {
                 let (text, found) = files::complete(&dialog.editor.text(), dialog.kind == dialog::FILES);
                 dialog.hint = if found.is_empty() { String::new() } else { found.join("  ") };
@@ -1256,6 +1314,7 @@ impl App {
             Button::FindClose => self.close_find(),
             Button::DialogOk => self.answer_dialog(true),
             Button::DialogCancel => self.answer_dialog(false),
+            Button::Permission(button) => self.answer_permission(button),
             _ => (),
         }
     }
@@ -1596,10 +1655,15 @@ impl App {
         }
         // Buttons at the right: OK (the default, highlighted), and Cancel
         // for confirm and prompt.
-        let mut buttons = vec![(" OK ", Button::DialogOk, true)];
-        if d.kind != dialog::ALERT {
-            buttons.push((" Cancel ", Button::DialogCancel, false));
-        }
+        let buttons = match d.kind {
+            dialog::PERMISSION => dialog::PERMISSION_ANSWERS
+                .iter()
+                .enumerate()
+                .map(|(i, (label, _))| (*label, Button::Permission(i), i == d.focus))
+                .collect(),
+            dialog::ALERT => vec![(" OK ", Button::DialogOk, true)],
+            _ => vec![(" OK ", Button::DialogOk, true), (" Cancel ", Button::DialogCancel, false)],
+        };
         let total: u32 = buttons.iter().map(|(label, _, _)| label.chars().count() as u32 + 1).sum();
         let mut x = (l.col + l.width).saturating_sub(total + 2);
         for (label, button, default) in buttons {
@@ -1663,6 +1727,12 @@ impl App {
             let (fg, bg) = if self.private { (PRIVATE_FG, PRIVATE_BG) } else { (TAB_ACTIVE_FG, PROFILE_BG) };
             screen.draw_text(&mut cells, cols - label_width, 0, &text, fg, bg, label_width);
         }
+        // Left of it, while any tab has the camera or the microphone on.
+        if let Some(text) = self.capture_label() {
+            let width = (text.chars().count() as u32).min(cols.saturating_sub(label_width));
+            screen.draw_text(&mut cells, cols - label_width - width, 0, text, CAPTURE_FG, CAPTURE_BG, width);
+            label_width += width;
+        }
         let room = cols.saturating_sub(4 + label_width);
         let tab_width = if self.tabs.is_empty() { 0 } else { (room / self.tabs.len() as u32).clamp(6, TAB_WIDTH) };
         let mut x = 0;
@@ -1680,6 +1750,7 @@ impl App {
                 page.url.as_str()
             };
             let title = if page.loading { format!("… {title}") } else { title.to_owned() };
+            let title = if page.camera || page.microphone { format!("● {title}") } else { title };
             screen.draw_text(&mut cells, x + 1, 0, &title, fg, bg, tab_width.saturating_sub(4));
             screen.draw_text(&mut cells, x + tab_width - 2, 0, "×", fg, bg, 1);
             self.buttons.push((0, x, x + tab_width - 2, Button::Tab(*id)));
@@ -2092,6 +2163,64 @@ mod tests {
         assert_eq!(app.take_messages(), [Msg { kind: kind::DIALOG, tab: 1, a: 1, text: Some("xy".into()), ..Default::default() }]);
         app.handle(Input::Key { ch: 'z', key: Key::None, mods: 0 });
         assert_eq!(app.take_messages()[0].kind, kind::KEY, "answered: keys reach the page again");
+    }
+
+    #[test]
+    fn a_permission_prompt_allows_only_what_is_chosen() {
+        let mut app = app();
+        let key = |key| Input::Key { ch: '\0', key, mods: 0 };
+        let answer = |a| Msg { kind: kind::DIALOG, tab: 1, a, b: dialog::PERMISSION as i32, text: Some("7".into()), ..Default::default() };
+        let ask = |app: &mut App| {
+            app.dialog(1, dialog::PERMISSION, "Camera?".into(), "7".into());
+            app.take_messages();
+        };
+        // Keys meant for the page, with the prompt just up: nothing allowed.
+        ask(&mut app);
+        for ch in ['y', ' ', 'a'] {
+            app.handle(Input::Key { ch, key: Key::None, mods: 0 });
+        }
+        assert!(app.take_messages().is_empty(), "letters neither answer nor reach the page");
+        app.handle(key(Key::Enter));
+        assert_eq!(app.take_messages(), [answer(0)]);
+        // Esc decides nothing, wherever the focus is.
+        ask(&mut app);
+        app.handle(key(Key::Tab));
+        app.handle(key(Key::Escape));
+        assert_eq!(app.take_messages(), [answer(0)]);
+        // Tab and the arrows move, round the end too.
+        for (keys, a) in [(vec![Key::Tab], 1), (vec![Key::Right, Key::Right], 2), (vec![Key::Left], 3), (vec![Key::Left, Key::Tab], 0)] {
+            ask(&mut app);
+            keys.into_iter().for_each(|k| app.handle(key(k)));
+            app.handle(key(Key::Enter));
+            assert_eq!(app.take_messages(), [answer(a)]);
+        }
+        // Each button, with the mouse.
+        for (i, (_, a)) in dialog::PERMISSION_ANSWERS.iter().enumerate() {
+            ask(&mut app);
+            let mut screen = Screen::new(std::fs::File::create("/dev/null").unwrap()).unwrap();
+            app.render(&mut screen).unwrap();
+            let &(row, col, _, _) = app.buttons.iter().find(|b| b.3 == Button::Permission(i)).unwrap();
+            app.handle(Input::Mouse { kind: MouseKind::Down, button: input::LEFT, col, row, mods: 0 });
+            app.handle(Input::Mouse { kind: MouseKind::Up, button: input::LEFT, col, row, mods: 0 });
+            assert_eq!(app.take_messages(), [answer(*a)]);
+        }
+        // Taken away by the engine: no answer.
+        ask(&mut app);
+        app.dialog(1, dialog::NONE, String::new(), String::new());
+        assert!(app.active_dialog().is_none() && app.take_messages().is_empty());
+    }
+
+    #[test]
+    fn capture_shows_also_for_a_tab_in_the_background() {
+        let mut app = app();
+        assert_eq!(app.capture_label(), None);
+        app.tab_opened(2, true);
+        app.set_capture(1, true, false);
+        assert_eq!(app.capture_label(), Some(" ● camera "));
+        app.set_capture(2, false, true);
+        assert_eq!(app.capture_label(), Some(" ● camera, mic "));
+        app.tab_closed(1);
+        assert_eq!(app.capture_label(), Some(" ● mic "));
     }
 
     #[test]

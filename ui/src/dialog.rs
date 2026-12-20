@@ -8,6 +8,15 @@ pub const PROMPT: u32 = 2;
 /// File upload: a path typed in the field (see files.rs), one file or several.
 pub const FILE: u32 = 3;
 pub const FILES: u32 = 4;
+/// A site asks for the camera or the microphone.
+pub const PERMISSION: u32 = 5;
+/// Not a dialog: the tab's dialog goes away without an answer.
+pub const NONE: u32 = 6;
+
+/// The buttons of a permission prompt and the answers they send
+/// (tetron_permission_answer). The first one has the focus when the prompt
+/// comes up, so an Enter meant for the page never allows anything.
+pub const PERMISSION_ANSWERS: [(&str, i32); 4] = [(" Not now ", 0), (" Allow once ", 1), (" Always ", 2), (" Block ", 3)];
 
 /// Whether the dialog has a text field.
 pub fn has_field(kind: u32) -> bool {
@@ -22,6 +31,8 @@ pub fn is_file(kind: u32) -> bool {
 const MAX_WIDTH: u32 = 72;
 /// Narrowest: room for the title and both buttons.
 const MIN_WIDTH: u32 = 32;
+/// Narrowest for a permission prompt: room for its four buttons.
+const PERMISSION_WIDTH: u32 = 46;
 
 /// Where the parts of a dialog box are, in cells.
 #[derive(Debug, PartialEq)]
@@ -84,7 +95,8 @@ pub fn wrap(text: &str, width: usize, max_lines: usize) -> Vec<String> {
 pub fn layout(kind: u32, message: &str, cols: u32, top: u32, rows: u32) -> Layout {
     // Paths are long: a file dialog is as wide as it gets.
     let wanted = if is_file(kind) { MAX_WIDTH } else { message.chars().count() as u32 + 4 };
-    let width = wanted.clamp(MIN_WIDTH, MAX_WIDTH).min(cols);
+    let narrowest = if kind == PERMISSION { PERMISSION_WIDTH } else { MIN_WIDTH };
+    let width = wanted.clamp(narrowest, MAX_WIDTH).min(cols);
     // Border, message, a blank row, the field, the hint, the buttons, border.
     let fixed = 4 + u32::from(has_field(kind)) + u32::from(is_file(kind));
     let max_lines = rows.saturating_sub(fixed).max(1) as usize;
@@ -141,6 +153,14 @@ mod tests {
         assert_eq!(l.hint_row, l.field_row.map(|r| r + 1));
         assert!(l.hint_row.unwrap() < l.buttons_row);
         assert_eq!(layout(PROMPT, "Name?", 80, 2, 20).hint_row, None);
+    }
+
+    #[test]
+    fn a_permission_prompt_has_room_for_its_buttons() {
+        let l = layout(PERMISSION, "Camera?", 80, 2, 20);
+        // As drawn: each button and a space after it, two cells from the border.
+        let buttons: usize = PERMISSION_ANSWERS.iter().map(|(label, _)| label.chars().count() + 1).sum();
+        assert!(l.width as usize >= buttons + 3, "{} < {}", l.width, buttons + 3);
     }
 
     #[test]

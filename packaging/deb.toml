@@ -14,9 +14,9 @@ homepage = "https://github.com/tetronos/tetron-ladybird"
 maintainer = "TetronOS <noreply@tetron.invalid>"
 # Libraries the helper processes load from the system (mkdeb reads only the
 # main binary): sound (PulseAudio), Vulkan and X11-xcb for the compositor,
-# libatomic, libdrm (FFmpeg, loaded with dlopen). Fonts: Ladybird needs system fonts; Liberation is what Ladybird
+# libatomic, libdrm (FFmpeg, loaded with dlopen), PipeWire (the camera). Fonts: Ladybird needs system fonts; Liberation is what Ladybird
 # documents, DejaVu gives the monospace face the cell font stylesheet asks for.
-depends = ["libpulse0", "libvulkan1", "libx11-xcb1", "libatomic1", "libdrm2", "ca-certificates", "fontconfig", "fonts-liberation2", "fonts-dejavu-core"]
+depends = ["libpulse0", "libvulkan1", "libx11-xcb1", "libatomic1", "libdrm2", "libpipewire-0.3-0t64 | libpipewire-0.3-0", "ca-certificates", "fontconfig", "fonts-liberation2", "fonts-dejavu-core"]
 smoke = "tetron-ladybird --version"
 
 # The Ladybird libraries the binary links ship in this package (lib/).

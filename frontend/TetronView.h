@@ -52,6 +52,11 @@ private:
     void apply_mark_styles();
     void apply_viewport();
     void take_page_screenshot();
+    void show_dialog(u32 kind, ByteString const& message, char const* default_text);
+    // Camera and microphone prompts (TETRON_DIALOG_PERMISSION).
+    void request_permission(WebView::PermissionPromptRequest const&, WebView::PermissionPromptCallback);
+    void show_next_permission_prompt();
+    void answer_permission(i32 answer, StringView token);
     void open_select(Gfx::IntPoint, Vector<Web::HTML::SelectItem> const&);
 
     // Page text comes from the accessibility tree: every text leaf with the
@@ -145,6 +150,17 @@ private:
     bool m_screenshot_pending { false };
     // The dialog the page waits on (tetron_dialog_kind), until the UI answers.
     Optional<u32> m_dialog;
+    // Prompts waiting for the user, the oldest first. The UI has one dialog
+    // per tab, so they come up one by one, and after any dialog of the page.
+    struct PermissionPrompt {
+        u64 token { 0 };
+        WebView::PermissionPromptRequest request;
+        WebView::PermissionPromptCallback on_outcome;
+    };
+    Vector<PermissionPrompt> m_permission_prompts;
+    u64 m_next_permission_token { 1 };
+    bool m_camera_in_use { false };
+    bool m_microphone_in_use { false };
     // The image the last context menu was opened on and its type, so "Save
     // image" can name the file when the URL has no name or extension.
     ByteString m_menu_image_url;

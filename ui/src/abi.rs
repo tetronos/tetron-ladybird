@@ -69,6 +69,8 @@ enum Event {
     Text(u32, Vec<TextChar>),
     Media(u32, Vec<crate::images::MediaRect>),
     PageState { tab: u32, url: String, title: String, loading: bool, back: bool, forward: bool },
+    /// What a tab captures right now: tab, camera, microphone.
+    Capture(u32, bool, bool),
     TabOpened(u32, bool),
     TabActivated(u32),
     TabClosed(u32),
@@ -420,6 +422,7 @@ pub extern "C" fn tetron_ui_start(terminal_fd: c_int, wake_fd: c_int, argc: c_in
                     Event::Text(tab, text) => app.set_text(tab, text),
                     Event::Media(tab, media) => app.set_media(tab, media),
                     Event::PageState { tab, url, title, loading, back, forward } => app.set_page_state(tab, url, title, loading, back, forward),
+                    Event::Capture(tab, camera, microphone) => app.set_capture(tab, camera, microphone),
                     Event::TabOpened(tab, active) => app.tab_opened(tab, active),
                     Event::TabActivated(tab) => app.tab_activated(tab),
                     Event::TabClosed(tab) => app.tab_closed(tab),
@@ -771,6 +774,12 @@ pub extern "C" fn tetron_ui_context_menu(ptr: *mut TetronUi, tab: u32, menu: *co
         media_flags: menu.media_flags,
     };
     send(ui, Event::ContextMenu(tab, menu.x, menu.y, target));
+}
+
+#[no_mangle]
+pub extern "C" fn tetron_ui_capture(ptr: *mut TetronUi, tab: u32, camera: bool, microphone: bool) {
+    let Some(ui) = ui(ptr) else { return };
+    send(ui, Event::Capture(tab, camera, microphone));
 }
 
 #[no_mangle]
