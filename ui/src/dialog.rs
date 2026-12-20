@@ -13,6 +13,20 @@ pub const PERMISSION: u32 = 5;
 /// Not a dialog: the tab's dialog goes away without an answer.
 pub const NONE: u32 = 6;
 
+/// A site asks to see the tetron-wm desktop.
+pub const SHARE: u32 = 7;
+/// Its buttons: asked each time, so there is no "always".
+pub const SHARE_ANSWERS: [(&str, i32); 2] = [(" Not now ", 0), (" Share desktop ", 1)];
+
+/// The buttons of a dialog that asks for a permission; none for the others.
+pub fn answers(kind: u32) -> &'static [(&'static str, i32)] {
+    match kind {
+        PERMISSION => &PERMISSION_ANSWERS,
+        SHARE => &SHARE_ANSWERS,
+        _ => &[],
+    }
+}
+
 /// The buttons of a permission prompt and the answers they send
 /// (tetron_permission_answer). The first one has the focus when the prompt
 /// comes up, so an Enter meant for the page never allows anything.
@@ -95,7 +109,7 @@ pub fn wrap(text: &str, width: usize, max_lines: usize) -> Vec<String> {
 pub fn layout(kind: u32, message: &str, cols: u32, top: u32, rows: u32) -> Layout {
     // Paths are long: a file dialog is as wide as it gets.
     let wanted = if is_file(kind) { MAX_WIDTH } else { message.chars().count() as u32 + 4 };
-    let narrowest = if kind == PERMISSION { PERMISSION_WIDTH } else { MIN_WIDTH };
+    let narrowest = if !answers(kind).is_empty() { PERMISSION_WIDTH } else { MIN_WIDTH };
     let width = wanted.clamp(narrowest, MAX_WIDTH).min(cols);
     // Border, message, a blank row, the field, the hint, the buttons, border.
     let fixed = 4 + u32::from(has_field(kind)) + u32::from(is_file(kind));

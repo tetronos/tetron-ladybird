@@ -59,6 +59,8 @@ enum tetron_msg_kind {
     TETRON_MSG_SUGGEST = 24,   /* address field typed: a = query id, text = the text (empty: none); answered with tetron_ui_suggestions */
     TETRON_MSG_LINKS = 26,     /* link labels: list what can be clicked on screen, answered with tetron_ui_links; tab */
     TETRON_MSG_LINK_CLICK = 27, /* a = index in the last tetron_ui_links list: click it, where it is now; tab */
+    TETRON_MSG_SCREEN = 29,    /* the shared desktop: a = 1, text = a line of its cell stream (JSON); a = 0, it ended, text = what went wrong or NULL; tab */
+    TETRON_MSG_SCREEN_STOP = 30, /* the user stops sharing the desktop; tab */
     TETRON_MSG_FOCUS_START = 28, /* the start page loaded: cursor into its search box; keys after this wait until it is there; tab */
 };
 
@@ -176,7 +178,15 @@ void tetron_ui_page_state(tetron_ui*, uint32_t tab, char const* url, char const*
 
 /* Whether a tab uses the camera and the microphone right now. The UI shows it
  * in its own rows, where no page can draw. */
-void tetron_ui_capture(tetron_ui*, uint32_t tab, bool camera, bool microphone);
+void tetron_ui_capture(tetron_ui*, uint32_t tab, bool camera, bool microphone, bool screen);
+
+/* Sharing the tetron-wm desktop with a page. Available: this runs in a window
+ * of tetron-wm. After a start (false: another share runs) TETRON_MSG_SCREEN
+ * messages bring the desktop's cells, and one with a = 0 the end, also after a
+ * stop or a failed start. */
+bool tetron_ui_screen_available(void);
+bool tetron_ui_screen_start(tetron_ui*, uint32_t tab);
+void tetron_ui_screen_stop(tetron_ui*, uint32_t tab);
 
 /* The link under the mouse, or NULL when none. */
 void tetron_ui_hovered_link(tetron_ui*, uint32_t tab, char const* url);
@@ -311,6 +321,9 @@ enum tetron_dialog_kind {
     TETRON_DIALOG_PERMISSION = 5,
     /* Not a dialog: takes the tab's dialog away without an answer. */
     TETRON_DIALOG_NONE = 6,
+    /* A site asks to see the tetron-wm desktop. Token and answer as for
+     * TETRON_DIALOG_PERMISSION; a = 1 to share, 0 not now. */
+    TETRON_DIALOG_SHARE = 7,
 };
 
 enum tetron_permission_answer {

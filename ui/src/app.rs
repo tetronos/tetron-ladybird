@@ -62,6 +62,10 @@ pub mod kind {
     pub const SOURCE: u32 = 23;
     pub const SUGGEST: u32 = 24;
     pub const SEARCH: u32 = 25;
+    /// The desktop being shared: a line of its cell stream (a = 1), or its end.
+    pub const SCREEN: u32 = 29;
+    /// The user stops sharing the desktop.
+    pub const SCREEN_STOP: u32 = 30;
     pub const LINKS: u32 = 26;
     pub const LINK_CLICK: u32 = 27;
     pub const FOCUS_START: u32 = 28;
@@ -139,7 +143,9 @@ enum Button {
     FindClose,
     DialogOk,
     DialogCancel,
-    /// An answer of a permission prompt: its place in dialog::PERMISSION_ANSWERS.
+    /// The sign of a shared desktop: stops it.
+    StopSharing(u32),
+    /// An answer of a permission prompt: its place in dialog::answers().
     Permission(usize),
 }
 
@@ -154,6 +160,8 @@ struct Page {
     /// The page uses the camera, the microphone.
     camera: bool,
     microphone: bool,
+    /// The page gets the tetron-wm desktop.
+    screen: bool,
 }
 
 /// The x of a drag point at a cell's edge: `middle` is the cell's middle,
@@ -664,10 +672,11 @@ impl App {
     }
 
     /// The tab started or stopped using the camera or the microphone.
-    pub fn set_capture(&mut self, tab: u32, camera: bool, microphone: bool) {
+    pub fn set_capture(&mut self, tab: u32, camera: bool, microphone: bool, screen: bool) {
         if let Some(page) = self.page_of(tab) {
             page.camera = camera;
             page.microphone = microphone;
+            page.screen = screen;
         }
     }
 
@@ -681,6 +690,11 @@ impl App {
             (false, true) => Some(" ● mic "),
             (false, false) => None,
         }
+    }
+
+    /// A line of the shared desktop for the engine (true), or why it ended.
+    pub fn screen_stream(&mut self, tab: u32, data: bool, text: Option<String>) {
+        self.send(Msg { kind: kind::SCREEN, tab, a: data as i32, text, ..Default::default() });
     }
 
     pub fn set_hovered_link(&mut self, url: Option<String>) {
@@ -747,7 +761,7 @@ impl App {
             return;
         }
         // A permission prompt has no field: its default text is the token.
-        let (default, token) = if kind == dialog::PERMISSION { (String::new(), default) } else { (default, String::new()) };
+        let (default, token) = if !dialog::answers(kind).is_empty() { (String::new(), default) } else { (default, String::new()) };
         // A file path starts in the home folder, ready for more typing or Tab.
         let file = dialog::is_file(kind);
         let default = if file && default.is_empty() { "~/".to_owned() } else { default };
@@ -775,7 +789,7 @@ impl App {
     fn answer_dialog(&mut self, ok: bool) {
         let tab = self.active;
         let Some(i) = self.dialogs.iter().position(|d| d.tab == tab) else { return };
-        if self.dialogs[i].kind == dialog::PERMISSION {
+        if !dialog::answers(self.dialogs[i].kind).is_empty() {
             // Enter takes the button with the focus, Esc decides nothing.
             let answer = if ok { self.dialogs[i].focus } else { 0 };
             return self.answer_permission(answer);
@@ -798,13 +812,13 @@ impl App {
     }
 
     /// Answer the active tab's permission prompt with a button of
-    /// dialog::PERMISSION_ANSWERS.
+    /// dialog::answers().
     fn answer_permission(&mut self, button: usize) {
         let tab = self.active;
-        let Some(i) = self.dialogs.iter().position(|d| d.tab == tab && d.kind == dialog::PERMISSION) else { return };
-        let token = self.dialogs.remove(i).token;
-        let a = dialog::PERMISSION_ANSWERS[button].1;
-        self.send(Msg { kind: kind::DIALOG, tab, a, b: dialog::PERMISSION as i32, text: Some(token), ..Default::default() });
+        let Some(i) = self.dialogs.iter().position(|d| d.tab == tab) else { return };
+        let Some(&(_, a)) = dialog::answers(self.dialogs[i].kind).get(button) else { return };
+        let Dialog { kind, token, .. } = self.dialogs.remove(i);
+        self.send(Msg { kind: kind::DIALOG, tab, a, b: kind as i32, text: Some(token), ..Default::default() });
     }
 
     /// Keys while the active tab has a dialog: Enter is OK, Esc Cancel, the
@@ -816,8 +830,8 @@ impl App {
         match key {
             Key::Enter => self.answer_dialog(true),
             Key::Escape => self.answer_dialog(false),
-            Key::Tab | Key::Left | Key::Right if dialog.kind == dialog::PERMISSION => {
-                let count = dialog::PERMISSION_ANSWERS.len();
+            Key::Tab | Key::Left | Key::Right if !dialog::answers(dialog.kind).is_empty() => {
+                let count = dialog::answers(dialog.kind).len();
                 let back = key == Key::Left || (key == Key::Tab && mods & input::SHIFT != 0);
                 dialog.focus = (dialog.focus + if back { count - 1 } else { 1 }) % count;
             }
@@ -1314,6 +1328,7 @@ impl App {
             Button::FindClose => self.close_find(),
             Button::DialogOk => self.answer_dialog(true),
             Button::DialogCancel => self.answer_dialog(false),
+            Button::StopSharing(tab) => self.send(Msg { kind: kind::SCREEN_STOP, tab, ..Default::default() }),
             Button::Permission(button) => self.answer_permission(button),
             _ => (),
         }
@@ -1656,7 +1671,7 @@ impl App {
         // Buttons at the right: OK (the default, highlighted), and Cancel
         // for confirm and prompt.
         let buttons = match d.kind {
-            dialog::PERMISSION => dialog::PERMISSION_ANSWERS
+            dialog::PERMISSION | dialog::SHARE => dialog::answers(d.kind)
                 .iter()
                 .enumerate()
                 .map(|(i, (label, _))| (*label, Button::Permission(i), i == d.focus))
@@ -1733,6 +1748,14 @@ impl App {
             screen.draw_text(&mut cells, cols - label_width - width, 0, text, CAPTURE_FG, CAPTURE_BG, width);
             label_width += width;
         }
+        // A shared desktop: the sign is also the button that ends it.
+        if let Some(tab) = self.tabs.iter().find(|(_, p)| p.screen).map(|t| t.0) {
+            let text = " ● screen [stop] ";
+            let width = (text.chars().count() as u32).min(cols.saturating_sub(label_width));
+            screen.draw_text(&mut cells, cols - label_width - width, 0, text, CAPTURE_FG, CAPTURE_BG, width);
+            self.buttons.push((0, cols - label_width - width, cols - label_width, Button::StopSharing(tab)));
+            label_width += width;
+        }
         let room = cols.saturating_sub(4 + label_width);
         let tab_width = if self.tabs.is_empty() { 0 } else { (room / self.tabs.len() as u32).clamp(6, TAB_WIDTH) };
         let mut x = 0;
@@ -1750,7 +1773,7 @@ impl App {
                 page.url.as_str()
             };
             let title = if page.loading { format!("… {title}") } else { title.to_owned() };
-            let title = if page.camera || page.microphone { format!("● {title}") } else { title };
+            let title = if page.camera || page.microphone || page.screen { format!("● {title}") } else { title };
             screen.draw_text(&mut cells, x + 1, 0, &title, fg, bg, tab_width.saturating_sub(4));
             screen.draw_text(&mut cells, x + tab_width - 2, 0, "×", fg, bg, 1);
             self.buttons.push((0, x, x + tab_width - 2, Button::Tab(*id)));
@@ -2211,13 +2234,34 @@ mod tests {
     }
 
     #[test]
+    fn sharing_the_desktop_is_asked_and_stopped_from_the_sign() {
+        let mut app = app();
+        let key = |key| Input::Key { ch: '\0', key, mods: 0 };
+        let answer = |a| Msg { kind: kind::DIALOG, tab: 1, a, b: dialog::SHARE as i32, text: Some("9".into()), ..Default::default() };
+        for (keys, a) in [(vec![], 0), (vec![Key::Tab], 1), (vec![Key::Tab, Key::Tab], 0)] {
+            app.dialog(1, dialog::SHARE, "Desktop?".into(), "9".into());
+            app.take_messages();
+            keys.into_iter().for_each(|k| app.handle(key(k)));
+            app.handle(key(Key::Enter));
+            assert_eq!(app.take_messages(), [answer(a)]);
+        }
+        app.set_capture(1, false, false, true);
+        let mut screen = Screen::new(std::fs::File::create("/dev/null").unwrap()).unwrap();
+        app.render(&mut screen).unwrap();
+        let &(row, col, _, _) = app.buttons.iter().find(|b| b.3 == Button::StopSharing(1)).unwrap();
+        app.handle(Input::Mouse { kind: MouseKind::Down, button: input::LEFT, col, row, mods: 0 });
+        app.handle(Input::Mouse { kind: MouseKind::Up, button: input::LEFT, col, row, mods: 0 });
+        assert_eq!(app.take_messages(), [Msg { kind: kind::SCREEN_STOP, tab: 1, ..Default::default() }]);
+    }
+
+    #[test]
     fn capture_shows_also_for_a_tab_in_the_background() {
         let mut app = app();
         assert_eq!(app.capture_label(), None);
         app.tab_opened(2, true);
-        app.set_capture(1, true, false);
+        app.set_capture(1, true, false, false);
         assert_eq!(app.capture_label(), Some(" ● camera "));
-        app.set_capture(2, false, true);
+        app.set_capture(2, false, true, false);
         assert_eq!(app.capture_label(), Some(" ● camera, mic "));
         app.tab_closed(1);
         assert_eq!(app.capture_label(), Some(" ● mic "));
