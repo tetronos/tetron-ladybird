@@ -74,6 +74,11 @@ NonnullOwnPtr<TetronView> TetronView::create(Core::AnonymousBuffer theme, Browse
     return view;
 }
 
+static bool is_share_dialog(Optional<u32> kind)
+{
+    return kind == TETRON_DIALOG_SHARE || kind == TETRON_DIALOG_SHARE_TETRON_WM || kind == TETRON_DIALOG_SHARE_SCREEN;
+}
+
 TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewport_size, Browser& browser, u32 id)
     : HeadlessWebView(move(theme), viewport_size)
     , m_browser(browser)
@@ -288,9 +293,17 @@ void TetronView::show_next_permission_prompt()
     if (m_permission_prompts.is_empty()) {
         if (!m_screen_request || m_screen_shared)
             return;
-        m_dialog = TETRON_DIALOG_SHARE;
-        auto message = ByteString::formatted("{} wants to see your whole desktop.\nIt gets everything tetron-wm shows, in all windows, until you stop it.", m_screen_origin.serialize());
-        tetron_ui_dialog(m_ui, m_id, TETRON_DIALOG_SHARE, message.characters(), ByteString::number(m_screen_request).characters());
+        auto sources = tetron_ui_screen_available();
+        bool whole = sources & TETRON_SCREEN_WHOLE, tetron_wm = sources & TETRON_SCREEN_TETRON_WM;
+        m_dialog = whole && tetron_wm ? TETRON_DIALOG_SHARE : whole ? TETRON_DIALOG_SHARE_SCREEN : TETRON_DIALOG_SHARE_TETRON_WM;
+        StringBuilder text;
+        text.appendff("{} wants to see your screen, until you stop it.", m_screen_origin.serialize());
+        if (whole)
+            text.append("\nWhole screen: everything on it, all programs and messages that come up."sv);
+        if (tetron_wm)
+            text.append("\ntetron-wm only: all its windows, as text, without pictures."sv);
+        auto message = text.to_byte_string();
+        tetron_ui_dialog(m_ui, m_id, *m_dialog, message.characters(), ByteString::number(m_screen_request).characters());
         return;
     }
     auto const& prompt = m_permission_prompts.first();
@@ -350,16 +363,16 @@ void TetronView::request_screen()
 
 void TetronView::answer_screen(i32 answer, StringView token)
 {
-    if (m_dialog != TETRON_DIALOG_SHARE || !m_screen_request || ByteString::number(m_screen_request) != token)
+    if (!is_share_dialog(m_dialog) || !m_screen_request || ByteString::number(m_screen_request) != token)
         return;
     m_dialog = {};
     m_screen_request = 0;
     // Asked for one site, so only for that one.
-    if (answer != 1 || !url().origin().is_same_origin(m_screen_origin)) {
+    if ((answer != TETRON_SCREEN_TETRON_WM && answer != TETRON_SCREEN_WHOLE) || !url().origin().is_same_origin(m_screen_origin)) {
         run_javascript(ScreenShare::refuse("Permission denied"sv));
-    } else if (!tetron_ui_screen_start(m_ui, m_id)) {
-        run_javascript(ScreenShare::refuse("The desktop is shared already"sv));
-        tetron_ui_notice(m_ui, "the desktop is shared already");
+    } else if (!tetron_ui_screen_start(m_ui, m_id, static_cast<u32>(answer))) {
+        run_javascript(ScreenShare::refuse("The screen is shared already"sv));
+        tetron_ui_notice(m_ui, "the screen is shared already");
     } else {
         m_screen_shared = true;
         send_capture();
@@ -378,7 +391,7 @@ void TetronView::receive_screen(tetron_msg const& msg)
         return;
     if (msg.a == 0) {
         if (msg.text) {
-            auto notice = ByteString::formatted("sharing the desktop: {}", msg.text);
+            auto notice = ByteString::formatted("sharing the screen: {}", msg.text);
             tetron_ui_notice(m_ui, notice.characters());
             // Still waiting for a first picture: the page learns why.
             run_javascript(ScreenShare::refuse(StringView { msg.text, strlen(msg.text) }));
@@ -388,11 +401,16 @@ void TetronView::receive_screen(tetron_msg const& msg)
     }
     if (!msg.text)
         return;
+    // A picture of the whole screen replaces one the page has not got yet.
+    if (StringView { msg.text, strlen(msg.text) }.starts_with("{\"t\":\"jpeg\""sv)) {
+        m_screen_lines.clear();
+        m_screen_lines_size = 0;
+    }
     m_screen_lines.append(msg.text);
     m_screen_lines_size += m_screen_lines.last().length();
     // A page that has not drawn for this long does not draw any more.
     if (m_screen_lines_size > 16 * MiB) {
-        tetron_ui_notice(m_ui, "sharing the desktop: the page does not answer, stopped");
+        tetron_ui_notice(m_ui, "sharing the screen: the page does not answer, stopped");
         stop_screen();
         return;
     }
@@ -433,7 +451,7 @@ void TetronView::stop_screen()
 {
     if (m_screen_request) {
         m_screen_request = 0;
-        if (m_dialog == TETRON_DIALOG_SHARE) {
+        if (is_share_dialog(m_dialog)) {
             m_dialog = {};
             tetron_ui_dialog(m_ui, m_id, TETRON_DIALOG_NONE, nullptr, nullptr);
             show_next_permission_prompt();
@@ -536,6 +554,12 @@ static String script_for_all_documents(StringView body)
         body));
 }
 
+// Elements drawn with an icon font: a name such as "mic" or a character of
+// private use that only that font shows as a picture. They keep their font, and
+// media_script reports them as icons. Known by the class names the fonts'
+// makers give: Google (Material Icons, Symbols), Font Awesome, Bootstrap.
+static constexpr StringView icon_font_elements = "[class*=material-icons],[class*=material-symbols],[class*=google-symbols],.fa,.fas,.far,.fab,.fa-solid,.fa-regular,.fa-brands,.bi,.glyphicon"sv;
+
 // The cell font stylesheet: every element in a monospace font whose advance is
 // one cell and whose line height is one row, so text laid out by the page
 // lands exactly on terminal cells (tetron-browser's Carbonyl did the same in a
@@ -553,11 +577,11 @@ void TetronView::apply_cell_fonts()
     double font_size = cell_width / 0.6;
     auto script = MUST(String::formatted(
         "if(document.__tetronCellFonts)return;document.__tetronCellFonts=1;"
-        "const s=new CSSStyleSheet();s.replaceSync('*,*::before,*::after{{"
+        "const s=new CSSStyleSheet(),n=':not({})';s.replaceSync('*'+n+',*'+n+'::before,*'+n+'::after{{"
         "font-family:monospace!important;font-size:{:.2f}px!important;line-height:{:.2f}px!important;"
         "letter-spacing:0!important;word-spacing:0!important}}');"
         "document.adoptedStyleSheets=[...document.adoptedStyleSheets,s];",
-        font_size, cell_height));
+        icon_font_elements, font_size, cell_height));
     run_javascript(script_for_all_documents(script.bytes_as_string_view()));
 
     // Boxes the page made just large enough for its own, smaller letters:
@@ -637,6 +661,9 @@ TetronView::CellPixels TetronView::cell_pixels() const
 // for the life of the document (a WeakMap), so the UI can tell a picture that
 // moved from a new one.
 //
+// Characters of an icon font (icon_font_elements) are icons too. Their text is
+// a name for the font, not for people: marked so, it is not shown as text.
+//
 // Small ones are icons (kind 5), as are small elements an icon is drawn on
 // with CSS: a background or mask image of the element or its ::before/::after.
 // An icon counts only where a click would hit it or an element near it in the
@@ -653,7 +680,7 @@ TetronView::CellPixels TetronView::cell_pixels() const
 // A frame (iframe, frame) whose document the page can reach is looked into, and
 // what it shows is cut to its box. One of another site is a picture as a whole.
 static constexpr StringView media_script = R"~~~((()=>{const top=document;if(!top.__tetronMedia){top.__tetronMedia=new WeakMap();top.__tetronMediaNext=0;}
-const ids=top.__tetronMedia,out=[],icons=[],over=[];
+const ICONS='@ICONS@',ids=top.__tetronMedia,out=[],icons=[],over=[];
 const opaque=c=>{const m=/^rgba?\(([^)]*)\)$/.exec(c),a=m?m[1].split(/[ ,/]+/)[3]:1;return c!=='transparent'&&(a===undefined||parseFloat(a)>=0.5)};
 const covers=(d,w,e,r)=>{let n=0;for(const [x,y] of [[.5,.5],[.1,.2],[.9,.2],[.1,.8],[.9,.8]]){
 let h=d.elementFromPoint(r.left+r.width*x,r.top+r.height*y);if(!h||!e.contains(h))continue;
@@ -690,6 +717,7 @@ const cs=getComputedStyle(e);
 if(/^(absolute|fixed|sticky)$/.test(cs.position)&&r.width*r.height<0.6*innerWidth*innerHeight&&covers(d,w,e,r))over.push([r.left+X,r.top+Y,r.width,r.height].map(Math.round)+',100,0');
 if(t==='input'||t==='textarea')over.push([r.left+X,r.top+Y,r.width,r.height].map(Math.round)+',101,'+Math.round(e.clientLeft+(parseFloat(cs.paddingLeft)||0)));
 if(!small(r))continue;
+if(e.matches(ICONS)){if(cs.visibility==='visible'&&cs.opacity!=='0'&&hit(e,r)){if(!e.hasAttribute('aria-hidden'))e.setAttribute('aria-hidden','true');add(e,r,5)}continue}
 if(cs.visibility!=='visible'||cs.opacity==='0')continue;
 if(!(drawn(cs)||['::before','::after'].some(p=>{const s=getComputedStyle(e,p);return s.content!=='none'&&drawn(s)}))||!hit(e,r))continue;
 add(e,r,5);}};
@@ -702,7 +730,8 @@ void TetronView::request_media()
     if (m_media_in_flight)
         return;
     m_media_in_flight = true;
-    js_console_input(MUST(String::from_utf8(media_script)));
+    static auto const script = MUST(MUST(String::from_utf8(media_script)).replace("@ICONS@"sv, icon_font_elements, ReplaceMode::FirstOnly));
+    js_console_input(script);
 }
 
 // The page source as the server sent it: the page's address fetched again
@@ -1959,7 +1988,7 @@ void TetronView::handle_message(tetron_msg const& msg)
         break;
     }
     case TETRON_MSG_DIALOG: {
-        if (msg.b == TETRON_DIALOG_SHARE) {
+        if (is_share_dialog(static_cast<u32>(msg.b))) {
             answer_screen(msg.a, StringView { msg.text ? msg.text : "", msg.text ? strlen(msg.text) : 0 });
             break;
         }
@@ -1968,7 +1997,7 @@ void TetronView::handle_message(tetron_msg const& msg)
             break;
         }
         // Only the dialog the page is waiting for is answered.
-        if (m_dialog == TETRON_DIALOG_PERMISSION || m_dialog == TETRON_DIALOG_SHARE)
+        if (m_dialog == TETRON_DIALOG_PERMISSION || is_share_dialog(m_dialog))
             break;
         bool ok = msg.a != 0;
         auto kind = exchange(m_dialog, Optional<u32> {});

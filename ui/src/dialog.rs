@@ -13,16 +13,22 @@ pub const PERMISSION: u32 = 5;
 /// Not a dialog: the tab's dialog goes away without an answer.
 pub const NONE: u32 = 6;
 
-/// A site asks to see the tetron-wm desktop.
+/// A site asks to see the screen: the whole one or the tetron-wm desktop, or
+/// only one of them where the other can not be shared.
 pub const SHARE: u32 = 7;
-/// Its buttons: asked each time, so there is no "always".
-pub const SHARE_ANSWERS: [(&str, i32); 2] = [(" Not now ", 0), (" Share desktop ", 1)];
+pub const SHARE_TETRON_WM: u32 = 8;
+pub const SHARE_SCREEN: u32 = 9;
+/// Its buttons and answers (tetron_screen_source): asked each time, so there is
+/// no "always".
+pub const SHARE_ANSWERS: [(&str, i32); 3] = [(" Not now ", 0), (" Whole screen ", 2), (" tetron-wm only ", 1)];
 
 /// The buttons of a dialog that asks for a permission; none for the others.
 pub fn answers(kind: u32) -> &'static [(&'static str, i32)] {
     match kind {
         PERMISSION => &PERMISSION_ANSWERS,
         SHARE => &SHARE_ANSWERS,
+        SHARE_SCREEN => &SHARE_ANSWERS[..2],
+        SHARE_TETRON_WM => &[(" Not now ", 0), (" Share tetron-wm ", 1)],
         _ => &[],
     }
 }
@@ -173,8 +179,10 @@ mod tests {
     fn a_permission_prompt_has_room_for_its_buttons() {
         let l = layout(PERMISSION, "Camera?", 80, 2, 20);
         // As drawn: each button and a space after it, two cells from the border.
-        let buttons: usize = PERMISSION_ANSWERS.iter().map(|(label, _)| label.chars().count() + 1).sum();
-        assert!(l.width as usize >= buttons + 3, "{} < {}", l.width, buttons + 3);
+        for kind in [PERMISSION, SHARE, SHARE_TETRON_WM, SHARE_SCREEN] {
+            let buttons: usize = answers(kind).iter().map(|(label, _)| label.chars().count() + 1).sum();
+            assert!(l.width as usize >= buttons + 3, "{} < {}", l.width, buttons + 3);
+        }
     }
 
     #[test]

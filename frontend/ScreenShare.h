@@ -1,5 +1,5 @@
-// Sharing the tetron-wm desktop with a page: the scripts that give pages
-// getDisplayMedia(), which the engine does not have, and that draw the desktop.
+// Sharing the screen or the tetron-wm desktop with a page: the scripts that give pages
+// getDisplayMedia(), which the engine does not have, and that draw the picture.
 #pragma once
 
 #include <AK/String.h>
