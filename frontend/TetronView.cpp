@@ -1225,6 +1225,21 @@ struct pair_t {
     int depth;
 };
 
+// What an element does to the text in it (engine-patches/
+// visible-text-in-accessibility-tree.patch, enum TreeClipping).
+enum : int {
+    CLIPPING_CLIPS = 1,
+    CLIPPING_CONTAINS_ABSOLUTE = 2,
+    CLIPPING_ABSOLUTE = 4,
+    CLIPPING_FIXED = 8,
+    CLIPPING_ONLY = 16,
+};
+
+static int clipping_of(WebView::AccessibilityNodeData const& node)
+{
+    return node.hierarchical_level < 0 ? -node.hierarchical_level : 0;
+}
+
 void TetronView::send_text()
 {
     Vector<tetron_text_char> chars;
@@ -1297,14 +1312,16 @@ void TetronView::send_text()
             bool narrow = m_tree.bounds_in_viewport(*n).width() < 0.8 * (viewport.width().value() / ratio);
             bool popup_role = n->role == "listbox"sv || n->role == "menu"sv || n->role == "dialog"sv
                 || n->role == "alertdialog"sv || n->role == "tooltip"sv;
-            if (area > 0 && area < 0.6 * viewport_area && narrow) {
+            // A node that is there only for what it cuts off is no level of its own.
+            bool only_clips = clipping_of(*n) & CLIPPING_ONLY;
+            if (!only_clips && area > 0 && area < 0.6 * viewport_area && narrow) {
                 if (popup_role)
                     overlays.append({ id, order.size() - 1, m_tree.bounds_in_viewport(*n), true });
                 else if (depth == 2 || depth == 3)
                     overlays.append({ id, order.size() - 1, m_tree.bounds_in_viewport(*n), false });
             }
             for (size_t i = n->child_ids.size(); i > 0; --i)
-                stack.append({ n->child_ids[i - 1], depth + 1 });
+                stack.append({ n->child_ids[i - 1], only_clips ? depth : depth + 1 });
         }
     }
     auto is_inside = [&](i64 id, i64 ancestor) {
@@ -1432,6 +1449,40 @@ void TetronView::send_text()
 
         auto boxes = boxes_of(id);
 
+        // The boxes that cut the text off: a scroll box, or one with overflow:
+        // hidden. Something placed absolutely in a box further out is not cut
+        // off by those in between, something fixed by none.
+        Vector<Gfx::IntRect> clips;
+        {
+            bool to_container = false;
+            bool none = false;
+            for (auto const* up = m_tree.node(node->parent_id); up; up = m_tree.node(up->parent_id)) {
+                if (up->role == "iframe"sv)
+                    to_container = none = false;
+                auto clipping = clipping_of(*up);
+                if (clipping & CLIPPING_CONTAINS_ABSOLUTE)
+                    to_container = false;
+                if ((clipping & CLIPPING_CLIPS) && !to_container && !none)
+                    clips.append(m_tree.bounds_in_viewport(*up));
+                to_container |= (clipping & CLIPPING_ABSOLUTE) != 0;
+                none |= (clipping & CLIPPING_FIXED) != 0;
+            }
+        }
+        // Cell fonts make lines higher and letters wider than the page meant:
+        // a box for one line keeps a line that sticks out, and a narrow one, a
+        // button, what is too long for it.
+        double cell_width = cell_pixels().width / ratio;
+        auto cut_off = [&](Gfx::IntPoint at, int line_start, int line_height) {
+            return any_of(clips, [&](auto const& box) {
+                double room = box.height() < 2 * line_height ? line_height / 2.0 : 0;
+                if (at.y() < box.top() - room || at.y() >= box.bottom() + room || at.x() < box.left() - cell_width / 2)
+                    return true;
+                return (box.width() < 12 * cell_width ? line_start : at.x()) >= box.right();
+            });
+        };
+        Optional<size_t> started_line;
+        int line_start = 0;
+
         // One entry per character, at bounds + the character's offset, in
         // device pixels. The line height is the height of the line it is on.
         size_t index = 0;
@@ -1478,6 +1529,12 @@ void TetronView::send_text()
 
             Gfx::IntPoint position { m_tree.bounds_in_viewport(*node).x() + offset.x(), m_tree.bounds_in_viewport(*node).y() + offset.y() + line_height / 2 };
             if (frame_box.has_value() && !frame_box->contains(position))
+                continue;
+            if (started_line != line) {
+                started_line = line;
+                line_start = position.x();
+            }
+            if (cut_off(position, line_start, line_height))
                 continue;
             if (boxes.covered_at(position))
                 continue;

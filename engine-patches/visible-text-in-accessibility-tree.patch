@@ -1,0 +1,132 @@
+diff --git a/Libraries/LibWeb/DOM/AccessibilityTreeNode.cpp b/Libraries/LibWeb/DOM/AccessibilityTreeNode.cpp
+index addb049a4..a6d03af4e 100644
+--- a/Libraries/LibWeb/DOM/AccessibilityTreeNode.cpp
++++ b/Libraries/LibWeb/DOM/AccessibilityTreeNode.cpp
+@@ -661,6 +661,61 @@ static Gfx::IntPoint frame_viewport_origin(Element const& frame)
+     return Painting::rect_to_viewport(*layout_node, Painting::absolute_rect(*layout_node), Layout::RustFFI::ViewportSpace::LayoutViewport).location().to_type<int>();
+ }
+ 
++// tetron-ladybird: what an element does to the text in it, so that the browser can leave out text a scroll box or a
++// box with overflow: hidden cuts off. It goes out as a negative hierarchical_level, which no node has otherwise.
++int tree_clipping_of(Element const& element)
++{
++    struct Style {
++        bool clips { false };
++        bool is_absolute { false };
++        bool is_fixed { false };
++        bool contains_absolute { false };
++    };
++    auto style_of = [](Element const& element) {
++        Style style;
++        auto bits = element.style_reset_bits();
++        auto const* box = element.style_group<CSS::ComputedValues::BoxValues>();
++        if (!bits.has_value() || !box)
++            return style;
++        auto position = CSS::position_from_reset_bits(*bits);
++        style.is_absolute = position == CSS::Positioning::Absolute;
++        style.is_fixed = position == CSS::Positioning::Fixed;
++        style.contains_absolute = position != CSS::Positioning::Static;
++        // The overflow of these two is the viewport's, and an inline box has none.
++        auto display = CSS::display_from_ffi_display(box->display);
++        if (!is<HTML::HTMLHtmlElement>(element) && !is<HTML::HTMLBodyElement>(element) && !(display.is_inline_outside() && display.is_flow_inside()))
++            style.clips = CSS::overflow_x_from_reset_bits(*bits) != CSS::Overflow::Visible || CSS::overflow_y_from_reset_bits(*bits) != CSS::Overflow::Visible;
++        return style;
++    };
++    auto style = style_of(element);
++    int flags = 0;
++    if (style.clips)
++        flags |= TREE_CLIPPING_CLIPS | TREE_CLIPPING_NEEDS_NODE;
++    if (style.contains_absolute)
++        flags |= TREE_CLIPPING_CONTAINS_ABSOLUTE;
++    if (style.is_fixed)
++        flags |= TREE_CLIPPING_FIXED;
++    if (style.is_absolute)
++        flags |= TREE_CLIPPING_ABSOLUTE;
++    if (style.is_fixed || style.is_absolute) {
++        // Boxes between it and the box it is placed in do not clip it: the browser has to know where it starts.
++        for (auto const* ancestor = element.parent_or_shadow_host_element(); ancestor; ancestor = ancestor->parent_or_shadow_host_element()) {
++            auto ancestor_style = style_of(*ancestor);
++            if (style.is_absolute && ancestor_style.contains_absolute)
++                break;
++            if (ancestor_style.clips) {
++                flags |= TREE_CLIPPING_NEEDS_NODE;
++                break;
++            }
++        }
++    }
++    if (!(flags & TREE_CLIPPING_NEEDS_NODE))
++        return 0;
++    if (!element.include_in_accessibility_tree())
++        flags |= TREE_CLIPPING_ONLY;
++    return flags;
++}
++
+ static bool should_skip_child_in_node_data(AccessibilityTreeNode const& child)
+ {
+     if (child.value()->is_uninteresting_whitespace_node())
+@@ -766,6 +821,8 @@ i64 AccessibilityTreeNode::serialize_node_as_node_data(Vector<WebView::Accessibi
+             if (!text.description.is_empty())
+                 node_data.details.ensure().description = move(text.description);
+             node_data.bounds = accessibility_bounds(read, element);
++            if (auto clipping = tree_clipping_of(element))
++                node_data.hierarchical_level = -clipping;
+ 
+             // aria-level is a heading's level only on a heading. On a treeitem, row or listitem it's the item's depth,
+             // which the bridges expose as a hierarchical level (the ATK "level" object attribute, AXDisclosureLevel) and
+diff --git a/Libraries/LibWeb/DOM/AccessibilityTreeNode.h b/Libraries/LibWeb/DOM/AccessibilityTreeNode.h
+index b4f499176..0e9875abd 100644
+--- a/Libraries/LibWeb/DOM/AccessibilityTreeNode.h
++++ b/Libraries/LibWeb/DOM/AccessibilityTreeNode.h
+@@ -48,4 +48,15 @@ private:
+     Vector<GC::Ptr<AccessibilityTreeNode>> m_children;
+ };
+ 
++// tetron-ladybird: see tree_clipping_of() in AccessibilityTreeNode.cpp; frontend/TetronView.cpp reads them.
++enum TreeClipping : int {
++    TREE_CLIPPING_CLIPS = 1,
++    TREE_CLIPPING_CONTAINS_ABSOLUTE = 2,
++    TREE_CLIPPING_ABSOLUTE = 4,
++    TREE_CLIPPING_FIXED = 8,
++    TREE_CLIPPING_ONLY = 16, // Not a node of the tree otherwise.
++    TREE_CLIPPING_NEEDS_NODE = 32,
++};
++int tree_clipping_of(Element const&);
++
+ }
+diff --git a/Libraries/LibWeb/DOM/Node.cpp b/Libraries/LibWeb/DOM/Node.cpp
+index 49b6e7702..ead37dd45 100644
+--- a/Libraries/LibWeb/DOM/Node.cpp
++++ b/Libraries/LibWeb/DOM/Node.cpp
+@@ -2415,6 +2415,12 @@ void Node::build_accessibility_tree(AccessibilityTreeNode& parent)
+         if (is<HTML::HTMLScriptElement>(element) || is<HTML::HTMLStyleElement>(element))
+             return;
+ 
++        // tetron-ladybird: the tree is where the page's visible text comes from. What is fully transparent, with all
++        // in it, can not be seen: a tooltip that waits, a link for keyboards only. (Not so a checkbox or radio button: a
++        // page that draws its own puts the real one over it like this.)
++        if (auto const* effects = element->style_group<CSS::ComputedValues::EffectsValues>(); effects && effects->opacity == 0.0f && !element->is_focused() && !is<HTML::HTMLInputElement>(element))
++            return;
++
+         // A display:contents element generates no layout node of its own, but its children are still rendered. So the
+         // absence of a layout node must not exclude it: it is included under the usual rules, and when it isn't (for
+         // a presentational role, e.g.), its children get flattened into its parent below.
+@@ -2423,7 +2429,7 @@ void Node::build_accessibility_tree(AccessibilityTreeNode& parent)
+         auto is_visibility_hidden = inherited_values
+             && CSS::visibility_from_inherited_bits(inherited_values->bits) != CSS::Visibility::Visible;
+ 
+-        if (element->include_in_accessibility_tree()) {
++        if (element->include_in_accessibility_tree() || (element->layout_node(read) && (tree_clipping_of(*element) & TREE_CLIPPING_NEEDS_NODE) && !is_visibility_hidden)) {
+             auto current_node = AccessibilityTreeNode::create(this);
+             parent.append_child(current_node.ptr());
+ 
+@@ -2463,7 +2469,9 @@ void Node::build_accessibility_tree(AccessibilityTreeNode& parent)
+                     return IterationDecision::Continue;
+                 });
+             }
+-        } else if ((!element->layout_node(read) && !is_display_contents) || element->is_aria_hidden()) {
++        } else if (!element->layout_node(read) && !is_display_contents) {
++            // tetron-ladybird: not for aria-hidden, which is about screen readers. Its text is on the screen, and
++            // sites use it a lot for text they give screen readers in other words (the events of Google Calendar).
+             // https://www.w3.org/TR/wai-aria-1.2/#tree_exclusion
+             // The following elements are not exposed via the accessibility API and user agents MUST NOT include them
+             // in the accessibility tree: Elements, including their descendent elements, that have host language
