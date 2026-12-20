@@ -396,8 +396,13 @@ impl Screen {
             if ch.text == " " {
                 continue;
             }
+            // A letter seldom starts at a cell's edge: the rest of it is in the
+            // next cell. For a word that makes no difference, but a lone thin
+            // digit (a day in a calendar) can have all its ink there.
+            let next = ((ch.x as u32 + px_w - 1) / px_w).min(self.cols - 1);
+            let (e, f, g, h) = cells[at(next, row)].quadrant;
             let entry = run_luma.entry(ch.run).or_insert((i32::MAX, i32::MIN));
-            for q in samples() {
+            for q in samples().chain([e, f, g, h].into_iter().filter(|&q| !is_mark(q))) {
                 let l = luma(q);
                 entry.0 = entry.0.min(l);
                 entry.1 = entry.1.max(l);
@@ -677,6 +682,20 @@ mod tests {
         screen.draw_page_text(&mut cells, &text, 1, 2, &[]);
         assert_eq!(row_text(&screen, &cells, 1), "ab c");
         assert_eq!(row_text(&screen, &cells, 2), "    x");
+    }
+
+    #[test]
+    fn a_lone_digit_with_its_ink_in_the_next_cell_is_shown() {
+        let mut screen = Screen::new(File::create("/dev/null").unwrap()).unwrap();
+        screen.resize(10, 1);
+        let draw = |x: i32| {
+            let mut cells = screen.blank(Color::new(255, 255, 255));
+            cells[3].quadrant.0 = Color::new(0, 0, 0);
+            screen.draw_page_text(&mut cells, &[ch(x, 0, "3")], 0, 1, &[]);
+            row_text(&screen, &cells, 0)
+        };
+        assert_eq!(draw(5), "  3", "starts in the last pixel of the cell before its ink");
+        assert_eq!(draw(4), "", "wholly in a cell without ink: something covers it");
     }
 
     #[test]
