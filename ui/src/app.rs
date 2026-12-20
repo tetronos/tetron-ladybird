@@ -160,7 +160,7 @@ struct Page {
     /// The page uses the camera, the microphone.
     camera: bool,
     microphone: bool,
-    /// The page gets the tetron-wm desktop.
+    /// The page gets the screen or the tetron-wm desktop.
     screen: bool,
 }
 
@@ -1671,7 +1671,7 @@ impl App {
         // Buttons at the right: OK (the default, highlighted), and Cancel
         // for confirm and prompt.
         let buttons = match d.kind {
-            dialog::PERMISSION | dialog::SHARE => dialog::answers(d.kind)
+            k if !dialog::answers(k).is_empty() => dialog::answers(k)
                 .iter()
                 .enumerate()
                 .map(|(i, (label, _))| (*label, Button::Permission(i), i == d.focus))
@@ -2238,7 +2238,7 @@ mod tests {
         let mut app = app();
         let key = |key| Input::Key { ch: '\0', key, mods: 0 };
         let answer = |a| Msg { kind: kind::DIALOG, tab: 1, a, b: dialog::SHARE as i32, text: Some("9".into()), ..Default::default() };
-        for (keys, a) in [(vec![], 0), (vec![Key::Tab], 1), (vec![Key::Tab, Key::Tab], 0)] {
+        for (keys, a) in [(vec![], 0), (vec![Key::Tab], 2), (vec![Key::Tab, Key::Tab], 1), (vec![Key::Tab; 3], 0)] {
             app.dialog(1, dialog::SHARE, "Desktop?".into(), "9".into());
             app.take_messages();
             keys.into_iter().for_each(|k| app.handle(key(k)));

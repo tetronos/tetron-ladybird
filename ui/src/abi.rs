@@ -796,18 +796,18 @@ pub extern "C" fn tetron_ui_capture(ptr: *mut TetronUi, tab: u32, camera: bool, 
 }
 
 #[no_mangle]
-pub extern "C" fn tetron_ui_screen_available() -> bool {
+pub extern "C" fn tetron_ui_screen_available() -> u32 {
     crate::share::available()
 }
 
 #[no_mangle]
-pub extern "C" fn tetron_ui_screen_start(ptr: *mut TetronUi, tab: u32) -> bool {
+pub extern "C" fn tetron_ui_screen_start(ptr: *mut TetronUi, tab: u32, source: u32) -> bool {
     let Some(ui) = ui(ptr) else { return false };
     if ui.share.as_ref().is_some_and(|s| s.running()) {
         return false;
     }
     let events = Mutex::new(ui.events.lock().unwrap().clone());
-    ui.share = Some(Share::start(tab, move |line| {
+    ui.share = Some(Share::start(tab, source, move |line| {
         let event = match line {
             Ok(line) => Event::Screen(tab, true, Some(line)),
             Err(error) => Event::Screen(tab, false, error),

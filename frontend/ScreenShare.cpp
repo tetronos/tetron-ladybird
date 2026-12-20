@@ -30,7 +30,7 @@ Object.defineProperty(w,'__tetronScreen',{value:{
 settle(stream,message){const p=waiting;waiting=null;if(p)stream?p.resolve(stream):p.reject(new DOMException(message,'NotAllowedError'));return !!p}}});
 })~~~"sv;
 
-// Draws the cells on a canvas of the page and gives the page the canvas as a
+// Draws pictures of the whole screen, or the cells of tetron-wm, on a canvas of the page and gives the page the canvas as a
 // video. The drawing functions are those of the page casttui shows on a
 // Chromecast (~/code/casttui, cells_page.py), where the protocol is described.
 static constexpr StringView painter_script = R"~~~((S=>{if(S.push)return;
@@ -121,13 +121,24 @@ const cursor=n=>{if(cur)dirty.add(cur.y*cols+cur.x);cur=n;if(cur)dirty.add(cur.y
 const own=t=>{const settings=t.getSettings.bind(t),clone=t.clone.bind(t);
 t.getSettings=()=>({...settings(),width:cv.width,height:cv.height,displaySurface:'monitor',logicalSurface:true,cursor:'always'});
 t.clone=()=>own(clone());tracks.push(t);return t};
+// The canvas has its first picture: the page gets its video.
+const ready=()=>{if(tracks)return;tracks=[];const stream=cv.captureStream(15);stream.getTracks().forEach(own);if(!S.settle(stream))tracks.forEach(t=>t.stop())};
+// Pictures are decoded one at a time; of those that come meanwhile the newest counts.
+let next=null,busy=false;
+const picture=async data=>{next=data;if(busy)return;busy=true;try{while(next){const b=atob(next),u=new Uint8Array(b.length);next=null;
+for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);
+const p=await createImageBitmap(new Blob([u],{type:'image/jpeg'}));if(!S.push){p.close();break}
+if(!cv){cv=document.createElement('canvas');ctx=cv.getContext('2d',{alpha:false})}
+if(cv.width!==p.width||cv.height!==p.height){cv.width=p.width;cv.height=p.height}
+ctx.drawImage(p,0,0);p.close();ready()}}catch(e){S.settle(null,'The picture of the screen can not be read')}busy=false};
 S.push=lines=>{for(const line of lines){const m=JSON.parse(line);
+if(m.t==='jpeg'){picture(m.data);continue}
 if(m.t==='hello')begin(m);else if(!cols)continue;
 else if(m.t==='full'||m.t==='diff')spans(m.spans);
 else if(m.t==='cursor')cursor(m.x==null?null:{x:m.x,y:m.y});}
 // At once, not in an animation frame: a tab in the background has none.
 for(const i of dirty)paint(i%cols,(i/cols)|0);const drawn=dirty.size>0;dirty.clear();
-if(!tracks&&drawn){tracks=[];const stream=cv.captureStream(15);stream.getTracks().forEach(own);if(!S.settle(stream))tracks.forEach(t=>t.stop())}
+if(drawn)ready();
 return !tracks||tracks.some(t=>t.readyState==='live')?1:0};
 // Ended from outside: the page is told, as it is when a user stops sharing.
 S.end=()=>{for(const t of tracks||[])if(t.readyState==='live'){t.stop();t.dispatchEvent(new Event('ended'))}
