@@ -3,23 +3,23 @@
 //!
 //! - The whole screen, X11 or macOS: ffmpeg captures it, as `casttui --desktop`
 //!   does, and each picture is a line {"t":"jpeg","data":BASE64}.
-//! - The tetron-wm desktop: the cell stream tetron-wm makes for a Chromecast,
-//!   read from `tetron-wm cast --url`. Needs casttui, which serves it.
+//! - The tetron-wm desktop, its cells and pictures: the lines of `tetron-wm
+//!   share` as they are (the protocol is described there). tetron-wm shows its
+//!   own red SHARE sign meanwhile.
 //!
-//! The URL is a secret (whoever has it sees the desktop): it goes to no log and
-//! to no page. tetron-wm shows its own red CAST sign while the stream runs.
+//! Both are a program whose output is read until it is stopped.
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Shutdown, TcpStream};
-use std::process::{Child, Command, Stdio};
+use std::io::{BufRead, BufReader, Read};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
 
 /// The sources, as bits (tetron_screen_source).
 pub const TETRON_WM: u32 = 1;
 pub const WHOLE_SCREEN: u32 = 2;
+/// There is a screen, but ffmpeg is missing: a hint, not a source.
+pub const NEEDS_FFMPEG: u32 = 4;
 
 /// Pictures per second of the whole screen, and how wide they get at most.
 const FPS: &str = "15";
@@ -33,8 +33,8 @@ pub fn available() -> u32 {
     if var("TETRON_WM_SESSION").is_some() {
         sources |= TETRON_WM;
     }
-    if capture_input(cfg!(target_os = "macos"), var("DISPLAY"), var("WAYLAND_DISPLAY")).is_some() && on_path("ffmpeg") {
-        sources |= WHOLE_SCREEN;
+    if capture_input(cfg!(target_os = "macos"), var("DISPLAY"), var("WAYLAND_DISPLAY")).is_some() {
+        sources |= if on_path("ffmpeg") { WHOLE_SCREEN } else { NEEDS_FFMPEG };
     }
     sources
 }
@@ -55,17 +55,11 @@ fn capture_input(macos: bool, display: Option<String>, wayland: Option<String>) 
     args(&["-f", "x11grab", "-framerate", FPS, "-i", &display])
 }
 
-/// What a share reads from, to end it from another thread.
-enum Source {
-    Stream(TcpStream),
-    Program(Child),
-}
-
 /// The running share of one tab. Dropping it stops the stream.
 pub struct Share {
     pub tab: u32,
     stop: Arc<AtomicBool>,
-    stream: Arc<Mutex<Option<Source>>>,
+    program: Arc<Mutex<Option<Child>>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -74,13 +68,13 @@ impl Share {
     /// what went wrong.
     pub fn start(tab: u32, source: u32, event: impl Fn(Result<String, Option<String>>) + Send + 'static) -> Share {
         let stop = Arc::new(AtomicBool::new(false));
-        let stream = Arc::new(Mutex::new(None));
-        let (s, t) = (stop.clone(), stream.clone());
+        let program = Arc::new(Mutex::new(None));
+        let (s, t) = (stop.clone(), program.clone());
         let thread = std::thread::spawn(move || {
-            let end = if source == WHOLE_SCREEN { capture(&s, &t, &event) } else { run(&s, &t, &event) }.err();
+            let end = if source == WHOLE_SCREEN { capture(&s, &t, &event) } else { tetron_wm(&s, &t, &event) }.err();
             event(Err(end));
         });
-        Share { tab, stop, stream, thread: Some(thread) }
+        Share { tab, stop, program, thread: Some(thread) }
     }
 
     pub fn running(&self) -> bool {
@@ -89,19 +83,10 @@ impl Share {
 
     pub fn end(&self) {
         self.stop.store(true, Ordering::SeqCst);
-        match self.stream.lock().unwrap().take() {
-            Some(Source::Stream(stream)) => {
-                let _ = stream.shutdown(Shutdown::Both);
-            }
-            Some(Source::Program(mut child)) => {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-            None => (),
-        }
+        end_program(&self.program);
     }
 
-    /// Stop, and wait until tetron-wm was told: for the end of the program.
+    /// Stop, and wait until it has ended: for the end of the program.
     pub fn finish(mut self) {
         self.end();
         if let Some(thread) = self.thread.take() {
@@ -119,7 +104,7 @@ impl Drop for Share {
 /// The whole screen, picture by picture, until stopped.
 fn capture(
     stop: &AtomicBool,
-    slot: &Mutex<Option<Source>>,
+    slot: &Mutex<Option<Child>>,
     event: &impl Fn(Result<String, Option<String>>),
 ) -> Result<(), String> {
     let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
@@ -127,40 +112,75 @@ fn capture(
     // Even sizes, as video needs. A screen that stands still gives about one
     // picture a second instead of all of them.
     let filter = format!("scale='trunc(min({MAX_WIDTH},iw)/2)*2':-2,mpdecimate=max=14");
-    let mut child = Command::new("ffmpeg")
+    let mut command = Command::new("ffmpeg");
+    command
         .args(["-nostdin", "-loglevel", "error", "-fflags", "nobuffer"])
         .args(input)
-        .args(["-vf", &filter, "-fps_mode", "passthrough", "-c:v", "mjpeg", "-q:v", "3", "-flush_packets", "1", "-f", "image2pipe", "pipe:1"])
+        .args(["-vf", &filter, "-fps_mode", "passthrough", "-c:v", "mjpeg", "-q:v", "3", "-flush_packets", "1", "-f", "image2pipe", "pipe:1"]);
+    follow(command, "ffmpeg", stop, slot, |out| {
+        read_jpegs(out, |jpeg| event(Ok(format!("{{\"t\":\"jpeg\",\"data\":\"{}\"}}", base64(jpeg)))));
+    })
+}
+
+/// The tetron-wm desktop, line by line, until stopped here or there.
+fn tetron_wm(
+    stop: &AtomicBool,
+    slot: &Mutex<Option<Child>>,
+    event: &impl Fn(Result<String, Option<String>>),
+) -> Result<(), String> {
+    let mut command = Command::new("tetron-wm");
+    command.arg("share");
+    let mut stopped = false;
+    follow(command, "tetron-wm", stop, slot, |out| {
+        for line in BufReader::new(out).lines().map_while(Result::ok) {
+            // A click on its SHARE sign: an end as good as one here.
+            stopped |= line.contains("\"t\":\"status\"") && line.contains("\"stopped\"");
+            event(Ok(line));
+        }
+    })
+    .or_else(|error| if stopped { Ok(()) } else { Err(error) })
+}
+
+fn end_program(slot: &Mutex<Option<Child>>) {
+    if let Some(mut child) = slot.lock().unwrap().take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+/// Run `command` and `read` its output to the end. An end nobody asked for is
+/// an error, with the last line the program wrote about it.
+fn follow(
+    mut command: Command,
+    name: &str,
+    stop: &AtomicBool,
+    slot: &Mutex<Option<Child>>,
+    read: impl FnOnce(ChildStdout),
+) -> Result<(), String> {
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("ffmpeg: {e}"))?;
-    let (out, mut err) = (child.stdout.take().ok_or("ffmpeg: no output")?, child.stderr.take().ok_or("ffmpeg: no output")?);
-    *slot.lock().unwrap() = Some(Source::Program(child));
-    // Stopped before it was there to be stopped.
-    if stop.load(Ordering::SeqCst) {
-        if let Some(Source::Program(mut child)) = slot.lock().unwrap().take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        return Ok(());
-    }
+        .map_err(|e| format!("{name}: {e}"))?;
+    let (Some(out), Some(mut err)) = (child.stdout.take(), child.stderr.take()) else { return Err(format!("{name}: no output")) };
+    *slot.lock().unwrap() = Some(child);
     let errors = std::thread::spawn(move || {
         let mut text = Vec::new();
         let _ = err.read_to_end(&mut text);
         String::from_utf8_lossy(&text).lines().last().unwrap_or("").to_owned()
     });
-    read_jpegs(out, |jpeg| event(Ok(format!("{{\"t\":\"jpeg\",\"data\":\"{}\"}}", base64(jpeg)))));
-    if let Some(Source::Program(mut child)) = slot.lock().unwrap().take() {
-        let _ = child.kill();
-        let _ = child.wait();
+    // (Stopped before it was there to be stopped: nothing to read.)
+    if !stop.load(Ordering::SeqCst) {
+        read(out);
     }
+    end_program(slot);
     let error = errors.join().unwrap_or_default();
-    if stop.load(Ordering::SeqCst) {
-        return Ok(());
+    match error.strip_prefix("tetron-wm: ").unwrap_or(&error) {
+        _ if stop.load(Ordering::SeqCst) => Ok(()),
+        "" => Err(format!("{name} ended")),
+        error => Err(format!("{name}: {error}")),
     }
-    Err(if error.is_empty() { "the screen capture ended".into() } else { format!("ffmpeg: {error}") })
 }
 
 /// Cut a stream of JPEG pictures: each ends with FF D9, which is nowhere else
@@ -196,85 +216,9 @@ fn base64(data: &[u8]) -> String {
     out
 }
 
-fn tetron_wm(args: &[&str]) -> Result<String, String> {
-    let out = Command::new("tetron-wm")
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("tetron-wm: {e}"))?;
-    if out.status.success() {
-        return Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned());
-    }
-    let error = String::from_utf8_lossy(&out.stderr);
-    Err(error.lines().last().unwrap_or("tetron-wm cast failed").to_owned())
-}
-
-/// Host with port, and path, of the stream's URL.
-fn split_url(url: &str) -> Option<(&str, &str)> {
-    let rest = url.strip_prefix("http://")?;
-    let (host, path) = rest.split_at(rest.find('/')?);
-    (host.contains(':') && path.ends_with('/') && !url.contains(char::is_whitespace)).then_some((host, path))
-}
-
-fn run(
-    stop: &AtomicBool,
-    slot: &Mutex<Option<Source>>,
-    event: &impl Fn(Result<String, Option<String>>),
-) -> Result<(), String> {
-    // A cast that runs already (to a TV) is not ours: this fails, and it goes on.
-    let url = tetron_wm(&["cast", "--url"])?;
-    // From here on the stream is ours to end, whatever happens.
-    let result = read_stream(&url, stop, slot, event);
-    let off = tetron_wm(&["cast", "off"]);
-    if stop.load(Ordering::SeqCst) {
-        return off.map(|_| ());
-    }
-    result.and(off.map(|_| ()))
-}
-
-fn read_stream(
-    url: &str,
-    stop: &AtomicBool,
-    slot: &Mutex<Option<Source>>,
-    event: &impl Fn(Result<String, Option<String>>),
-) -> Result<(), String> {
-    let (host, path) = split_url(url).ok_or("tetron-wm cast gave no address")?;
-    let broken = |e: std::io::Error| format!("the desktop stream: {e}");
-    let mut stream = TcpStream::connect(host).map_err(broken)?;
-    // casttui sends something at least every 15 s.
-    stream.set_read_timeout(Some(Duration::from_secs(40))).map_err(broken)?;
-    *slot.lock().unwrap() = Some(Source::Stream(stream.try_clone().map_err(broken)?));
-    if stop.load(Ordering::SeqCst) {
-        return Ok(());
-    }
-    stream.write_all(format!("GET {path}events HTTP/1.0\r\nHost: {host}\r\n\r\n").as_bytes()).map_err(broken)?;
-    let mut lines = BufReader::new(stream).lines();
-    let status = lines.next().ok_or("the desktop stream ended")?.map_err(broken)?;
-    if status.split(' ').nth(1) != Some("200") {
-        return Err(format!("the desktop stream: {status}"));
-    }
-    for line in lines {
-        if stop.load(Ordering::SeqCst) {
-            break;
-        }
-        if let Some(data) = line.map_err(broken)?.strip_prefix("data: ") {
-            event(Ok(data.to_owned()));
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn splits_the_stream_url_and_refuses_anything_else() {
-        assert_eq!(split_url("http://10.0.0.2:4711/abc/"), Some(("10.0.0.2:4711", "/abc/")));
-        for url in ["", "https://10.0.0.2:1/a/", "http://10.0.0.2/a/", "http://h:1", "http://h:1/a b/", "http://h:1/a/\r\nX: y/"] {
-            assert_eq!(split_url(url), None, "{url}");
-        }
-    }
 
     #[test]
     fn finds_the_screen_only_where_all_of_it_can_be_captured() {
@@ -310,19 +254,18 @@ mod tests {
     }
 
     #[test]
-    fn hands_on_the_lines_of_the_stream_and_stops() {
-        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/t/", server.local_addr().unwrap());
-        let serve = std::thread::spawn(move || {
-            let (mut s, _) = server.accept().unwrap();
-            let mut request = String::new();
-            BufReader::new(s.try_clone().unwrap()).read_line(&mut request).unwrap();
-            s.write_all(b"HTTP/1.0 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {\"t\":\"hello\"}\n\n:\n\ndata: 2\n\n").unwrap();
-            request
-        });
-        let got = Mutex::new(Vec::new());
-        read_stream(&url, &AtomicBool::new(false), &Mutex::new(None), &|l| got.lock().unwrap().push(l.unwrap())).unwrap();
-        assert_eq!(*got.lock().unwrap(), ["{\"t\":\"hello\"}", "2"]);
-        assert_eq!(serve.join().unwrap(), "GET /t/events HTTP/1.0\r\n");
+    fn follows_a_program_and_says_why_it_ended() {
+        let sh = |script: &str, stop: bool| {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]);
+            let mut got = String::new();
+            let end = follow(command, "it", &AtomicBool::new(stop), &Mutex::new(None), |mut out| {
+                let _ = out.read_to_string(&mut got);
+            });
+            (got, end)
+        };
+        assert_eq!(sh("echo 1; echo one >&2; echo tetron-wm: two >&2", false), ("1\n".into(), Err("it: two".into())));
+        assert_eq!(sh("echo 1", false).1, Err("it ended".into()));
+        assert_eq!(sh("sleep 60", true), (String::new(), Ok(())), "stopped: not waited for");
     }
 }

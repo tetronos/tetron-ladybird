@@ -187,6 +187,7 @@ void tetron_ui_capture(tetron_ui*, uint32_t tab, bool camera, bool microphone, b
 enum tetron_screen_source {
     TETRON_SCREEN_TETRON_WM = 1, /* the tetron-wm desktop, as cells */
     TETRON_SCREEN_WHOLE = 2,     /* all of the screen (X11, macOS), as pictures */
+    TETRON_SCREEN_NEEDS_FFMPEG = 4, /* only a hint: the whole screen could be shared with ffmpeg installed */
 };
 uint32_t tetron_ui_screen_available(void);
 bool tetron_ui_screen_start(tetron_ui*, uint32_t tab, uint32_t source);
