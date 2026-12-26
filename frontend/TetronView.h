@@ -53,7 +53,7 @@ private:
     void apply_viewport();
     void take_page_screenshot();
     void show_dialog(u32 kind, ByteString const& message, char const* default_text);
-    // Camera and microphone prompts (TETRON_DIALOG_PERMISSION).
+    // Camera, microphone and notification prompts (TETRON_DIALOG_PERMISSION).
     void request_permission(WebView::PermissionPromptRequest const&, WebView::PermissionPromptCallback);
     void show_next_permission_prompt();
     void answer_permission(i32 answer, StringView token);

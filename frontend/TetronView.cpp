@@ -239,7 +239,7 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
     on_request_select_dropdown = [this](Gfx::IntPoint position, i32, Vector<Web::HTML::SelectItem> items) {
         open_select(position, items);
     };
-    // Camera and microphone: the user decides. Without this the engine
+    // Camera, microphone and notifications: the user decides. Without this the engine
     // refuses every request.
     on_request_permission = [this](WebView::PermissionPromptRequest const& request, WebView::PermissionPromptCallback on_outcome) {
         request_permission(request, move(on_outcome));
@@ -276,9 +276,17 @@ void TetronView::show_dialog(u32 kind, ByteString const& message, char const* de
 
 void TetronView::request_permission(WebView::PermissionPromptRequest const& request, WebView::PermissionPromptCallback on_outcome)
 {
-    // Location and notifications stay refused, as they were: nothing here
-    // could show a notification.
-    if (request.name != Web::Permissions::PermissionName::Camera && request.name != Web::Permissions::PermissionName::Microphone) {
+    // Location stays refused, and notifications where nothing can show them
+    // (TetronApplication::create_notification_backend).
+#if defined(AK_OS_MACOS)
+    constexpr bool can_notify = false;
+#else
+    constexpr bool can_notify = true;
+#endif
+    bool asks = request.name == Web::Permissions::PermissionName::Camera
+        || request.name == Web::Permissions::PermissionName::Microphone
+        || (can_notify && request.name == Web::Permissions::PermissionName::Notifications);
+    if (!asks) {
         on_outcome(Web::Permissions::PromptOutcome::Cancelled);
         return;
     }
@@ -318,6 +326,8 @@ void TetronView::show_next_permission_prompt()
     StringBuilder message;
     if (request.kind == WebView::PermissionPromptKind::SystemDeniedNotice) {
         message.appendff("{} asked for your {}, but the system does not let this terminal use it. Allow it in the system settings.", site, device);
+    } else if (request.name == Web::Permissions::PermissionName::Notifications) {
+        message.appendff("{} wants to show you notifications.", site);
     } else {
         message.appendff("{} wants to use your {}.", site, device);
         // With several cameras, the one it gets. The page can offer the others.

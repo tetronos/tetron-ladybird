@@ -56,6 +56,16 @@ void Browser::activate_tab(u32 id)
     tab(id)->set_active(true);
 }
 
+void Browser::activate_view(WebView::ViewImplementation const& view)
+{
+    for (auto const& [id, tab] : m_tabs) {
+        if (tab.ptr() == &view) {
+            activate_tab(id);
+            return;
+        }
+    }
+}
+
 void Browser::close_tab(u32 id)
 {
     if (id == 0)
