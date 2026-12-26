@@ -10,6 +10,11 @@
 #include <LibCore/Promise.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/HistoryStore.h>
+#include <LibWebView/NoOpNotificationBackend.h>
+#include <LibWebView/WebContentPage.h>
+#if !defined(AK_OS_MACOS)
+#    include <LibWebView/NotificationBackendFreedesktop.h>
+#endif
 
 #include "ScreenShare.h"
 #include "GpuSetting.h"
@@ -48,6 +53,31 @@ public:
         if (!m_browser)
             return {};
         return m_browser->create_tab({}, activate == Web::HTML::ActivateTab::Yes);
+    }
+
+    // Notifications of pages go to the desktop over D-Bus: tetron-wm or the
+    // graphical desktop shows them. macOS shows only those of an application
+    // it knows, which a program in a terminal is not.
+    virtual NonnullOwnPtr<WebView::NotificationBackend> create_notification_backend() override
+    {
+#if defined(AK_OS_MACOS)
+        return make<WebView::NoOpNotificationBackend>();
+#else
+        return make<WebView::NotificationBackendFreedesktop>();
+#endif
+    }
+
+    // A click on a notification: its tab, or a new one when that is closed.
+    virtual void focus_page_from_notification(WebView::WebContentPage& page) override
+    {
+        if (m_browser)
+            m_browser->activate_view(page.view());
+    }
+
+    virtual void open_url_in_new_tab_from_notification(URL::URL const& url, Web::PageId, WebView::CanonicalTraversable*, WebView::IsPrivate) override
+    {
+        if (m_browser)
+            m_browser->create_tab(url, true);
     }
 
     // Links opened in a new tab by URL: our tabs.

@@ -30,6 +30,7 @@ public:
     TetronView& create_tab(Optional<URL::URL> const& url, bool activate, Optional<WebView::CanonicalTraversable&> traversable = {});
     void close_tab(u32 id);
     void activate_tab(u32 id);
+    void activate_view(WebView::ViewImplementation const&);
 
     void handle_message(tetron_msg const&);
 
