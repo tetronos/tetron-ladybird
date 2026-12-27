@@ -1,0 +1,334 @@
+diff --git a/Libraries/LibCore/MimeData.cpp b/Libraries/LibCore/MimeData.cpp
+index 275035a2b..bdb902803 100644
+--- a/Libraries/LibCore/MimeData.cpp
++++ b/Libraries/LibCore/MimeData.cpp
+@@ -78,7 +78,7 @@ static auto make_registered_mime_types()
+         { .name = "text/csv"sv, .common_extensions = { ".csv"sv } },
+         { .name = "text/html"sv, .common_extensions = { ".html"sv, ".htm"sv, "/"sv } },
+         { .name = "text/javascript"sv, .common_extensions = { ".js"sv, ".mjs"sv } },
+-        { .name = "text/markdown"sv, .common_extensions = { ".md"sv } },
++        { .name = "text/markdown"sv, .common_extensions = { ".md"sv, ".markdown"sv } },
+         { .name = "text/plain"sv, .common_extensions = { ".c"sv, ".cpp"sv, ".h"sv, ".hpp"sv, ".ini"sv, ".txt"sv } },
+         { .name = "text/x-shellscript"sv, .common_extensions = { ".sh"sv } },
+         { .name = "text/xml"sv, .common_extensions = { ".xml"sv } },
+diff --git a/Libraries/LibWeb/DOM/DocumentLoading.cpp b/Libraries/LibWeb/DOM/DocumentLoading.cpp
+index 16caab258..09e5c8f72 100644
+--- a/Libraries/LibWeb/DOM/DocumentLoading.cpp
++++ b/Libraries/LibWeb/DOM/DocumentLoading.cpp
+@@ -259,6 +259,19 @@ static WebIDL::ExceptionOr<void> load_xml_document(GC::Ref<DOM::Document> docume
+     return {};
+ }
+ 
++// Defined in LibWeb/Rust/src/markdown.rs.
++extern "C" void rust_markdown_to_page(u8 const*, size_t, void*, void (*)(void*, u8 const*, size_t));
++
++static Utf16String markdown_to_page(Utf16String const& markdown)
++{
++    auto utf8 = markdown.to_byte_string();
++    Utf16String page;
++    rust_markdown_to_page(utf8.bytes().data(), utf8.length(), &page, [](void* context, u8 const* data, size_t length) {
++        *static_cast<Utf16String*>(context) = Utf16String::from_utf8_with_replacement_character({ data, length });
++    });
++    return page;
++}
++
+ // https://html.spec.whatwg.org/multipage/document-lifecycle.html#navigate-text
+ static WebIDL::ExceptionOr<void> load_text_document(GC::Ref<DOM::Document> document, HTML::NavigationParams const& navigation_params, MimeSniff::MimeType type)
+ {
+@@ -305,26 +318,32 @@ static WebIDL::ExceptionOr<void> load_text_document(GC::Ref<DOM::Document> docum
+             decoded = TextCodec::decode_to_utf16(data, *decoder).release_value_but_fixme_should_propagate_errors();
+         }
+ 
+-        auto run_text_parser = GC::create_function(GC::Heap::the(), GC::captures(document, move(decoded), url, response_header_list, move(encoding)), [](auto& document, auto& decoded, auto& url, auto& response_header_list, auto& encoding) {
++        auto is_markdown = mime.essence() == "text/markdown"sv;
++        if (is_markdown)
++            decoded = markdown_to_page(decoded);
++
++        auto run_text_parser = GC::create_function(GC::Heap::the(), GC::captures(document, move(decoded), url, response_header_list, move(encoding), is_markdown), [](auto& document, auto& decoded, auto& url, auto& response_header_list, auto& encoding, auto& is_markdown) {
+             auto parser = HTML::HTMLParser::create_with_open_input_stream(document);
+             parser->tokenizer().update_insertion_point();
+ 
+             // NB: The meta element goes to the head, which step 5 below allows, so the text follows the user's color
+             //     scheme.
+-            parser->tokenizer().insert_input_at_insertion_point(u"<meta name=\"color-scheme\" content=\"light dark\"><pre>\n"sv);
++            if (!is_markdown)
++                parser->tokenizer().insert_input_at_insertion_point(u"<meta name=\"color-scheme\" content=\"light dark\"><pre>\n"sv);
+             parser->run();
+ 
+             // AD-HOC: The spec acts as if the tokenizer had emitted a bare "pre" start tag. We give the pre element a
+             //         style that wraps long lines, so a line of text never runs off the side of the page. The
+             //         Content-Security-Policy of the response must not block that style, so set it directly rather than
+             //         through a style attribute.
+-            if (auto* pre = document->body() ? document->body()->template first_child_of_type<HTML::HTMLPreElement>() : nullptr) {
++            if (auto* pre = !is_markdown && document->body() ? document->body()->template first_child_of_type<HTML::HTMLPreElement>() : nullptr) {
+                 auto style = CSS::CSSStyleProperties::create_element_inline_style({ *pre });
+                 style->set_declarations_from_text(u"word-wrap: break-word; white-space: pre-wrap;"sv);
+                 pre->set_inline_style(style);
+             }
+ 
+-            parser->tokenizer().switch_to(HTML::HTMLTokenizer::State::PLAINTEXT);
++            if (!is_markdown)
++                parser->tokenizer().switch_to(HTML::HTMLTokenizer::State::PLAINTEXT);
+             parser->tokenizer().insert_input_at_insertion_point(decoded);
+             parser->tokenizer().insert_eof();
+             parser->run(url);
+diff --git a/Libraries/LibWeb/Rust/Cargo.toml b/Libraries/LibWeb/Rust/Cargo.toml
+index b967ab0b8..4d8304c21 100644
+--- a/Libraries/LibWeb/Rust/Cargo.toml
++++ b/Libraries/LibWeb/Rust/Cargo.toml
+@@ -14,7 +14,9 @@ thread-sanitizer = []
+ #   python3 Meta/CMake/flatpak/generate-cargo-sources.py
+ [dependencies]
+ ak = { path = "../../../AK/Rust" }
++ammonia = "=4.2.7"
+ chardetng = "1.0.0"
++comrak = { version = "=1.4.0", default-features = false }
+ encoding_rs = "0.8.44"
+ foldhash = "0.2"
+ hashbrown = "0.17.1"
+diff --git a/Libraries/LibWeb/Rust/src/lib.rs b/Libraries/LibWeb/Rust/src/lib.rs
+index 6514d0a09..bd8adaf60 100644
+--- a/Libraries/LibWeb/Rust/src/lib.rs
++++ b/Libraries/LibWeb/Rust/src/lib.rs
+@@ -17,6 +17,7 @@ mod rust_panic;
+ pub(crate) mod cow_column;
+ pub(crate) mod cow_map;
+ pub mod encoding_detection;
++pub mod markdown;
+ pub(crate) mod fork;
+ pub(crate) mod fork_vec;
+ #[cfg(test)]
+diff --git a/Libraries/LibWeb/Rust/src/markdown.css b/Libraries/LibWeb/Rust/src/markdown.css
+new file mode 100644
+index 000000000..73fc2c384
+--- /dev/null
++++ b/Libraries/LibWeb/Rust/src/markdown.css
+@@ -0,0 +1,41 @@
++:root { --text: #1f2328; --muted: #59636e; --page: #ffffff; --soft: #f6f8fa; --line: #d1d9e0; --link: #0969da;
++    --note: #0969da; --tip: #1a7f37; --important: #8250df; --warning: #9a6700; --caution: #cf222e; }
++@media (prefers-color-scheme: dark) {
++    :root { --text: #f0f6fc; --muted: #9198a1; --page: #0d1117; --soft: #151b23; --line: #3d444d; --link: #4493f8;
++        --note: #4493f8; --tip: #3fb950; --important: #ab7df8; --warning: #d29922; --caution: #f85149; }
++}
++html { background: var(--page); }
++body { max-width: 980px; margin: 0 auto; padding: 32px; color: var(--text); font: 16px/1.5 sans-serif; overflow-wrap: break-word; }
++a { color: var(--link); }
++a.anchor { display: none; }
++h1, h2, h3, h4, h5, h6 { margin: 24px 0 16px; line-height: 1.25; font-weight: 600; }
++h1, h2 { padding-bottom: 0.3em; border-bottom: 1px solid var(--line); }
++h1 { font-size: 2em; } h2 { font-size: 1.5em; } h3 { font-size: 1.25em; }
++h4 { font-size: 1em; } h5 { font-size: 0.875em; } h6 { font-size: 0.85em; color: var(--muted); }
++body > :first-child { margin-top: 0; }
++p, blockquote, ul, ol, dl, table, pre, details, .markdown-alert { margin: 0 0 16px; }
++ul, ol { padding-left: 2em; }
++li > ul, li > ol { margin-bottom: 0; }
++li + li { margin-top: 0.25em; }
++.task-list-item { list-style: none; }
++.task-list-item input { margin: 0 0.2em 0 -1.4em; }
++blockquote, .markdown-alert { padding: 0 1em; border-left: 4px solid var(--line); }
++blockquote { color: var(--muted); }
++blockquote > :last-child, .markdown-alert > :last-child { margin-bottom: 0; }
++code, pre, kbd, samp, tt { font-family: monospace; font-size: 85%; }
++code { padding: 0.2em 0.4em; background: var(--soft); border-radius: 6px; }
++pre { padding: 16px; overflow: auto; background: var(--soft); border-radius: 6px; line-height: 1.45; }
++pre code { padding: 0; font-size: 100%; background: none; }
++kbd { padding: 3px 5px; border: 1px solid var(--line); border-radius: 6px; background: var(--soft); }
++table { border-collapse: collapse; }
++th, td { padding: 6px 13px; border: 1px solid var(--line); }
++tbody tr:nth-child(2n) { background: var(--soft); }
++img { max-width: 100%; }
++hr { height: 4px; margin: 24px 0; border: 0; background: var(--line); }
++.markdown-alert-title { font-weight: 600; }
++.markdown-alert-note { border-color: var(--note); } .markdown-alert-note .markdown-alert-title { color: var(--note); }
++.markdown-alert-tip { border-color: var(--tip); } .markdown-alert-tip .markdown-alert-title { color: var(--tip); }
++.markdown-alert-important { border-color: var(--important); } .markdown-alert-important .markdown-alert-title { color: var(--important); }
++.markdown-alert-warning { border-color: var(--warning); } .markdown-alert-warning .markdown-alert-title { color: var(--warning); }
++.markdown-alert-caution { border-color: var(--caution); } .markdown-alert-caution .markdown-alert-title { color: var(--caution); }
++.footnotes { font-size: 85%; color: var(--muted); border-top: 1px solid var(--line); }
+diff --git a/Libraries/LibWeb/Rust/src/markdown.rs b/Libraries/LibWeb/Rust/src/markdown.rs
+new file mode 100644
+index 000000000..58fca86f8
+--- /dev/null
++++ b/Libraries/LibWeb/Rust/src/markdown.rs
+@@ -0,0 +1,168 @@
++/*
++ * Copyright (c) 2026-present, the tetron-ladybird developers.
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++//! Shows Markdown documents as pages, in the steps GitHub uses: convert to HTML, then keep only allowed tags and
++//! attributes, so that HTML written in the document works but can not run scripts.
++
++use std::collections::{HashMap, HashSet};
++use std::ffi::c_void;
++
++const STYLE: &str = include_str!("markdown.css");
++
++const ALERTS: [&str; 6] = [
++    "markdown-alert",
++    "markdown-alert-note",
++    "markdown-alert-tip",
++    "markdown-alert-important",
++    "markdown-alert-warning",
++    "markdown-alert-caution",
++];
++
++fn convert(markdown: &str) -> String {
++    let mut options = comrak::Options::default();
++    options.extension.strikethrough = true;
++    options.extension.table = true;
++    options.extension.autolink = true;
++    options.extension.tasklist = true;
++    options.extension.footnotes = true;
++    options.extension.alerts = true;
++    options.extension.header_id_prefix = Some(String::new());
++    options.render.tasklist_classes = true;
++    options.render.gfm_quirks = true;
++    // sanitize() filters the HTML of the document.
++    options.render.r#unsafe = true;
++    comrak::markdown_to_html(markdown, &options)
++}
++
++fn sanitize(html: &str) -> String {
++    let classes: HashMap<&str, HashSet<&str>> = HashMap::from([
++        ("a", HashSet::from(["anchor", "footnote-backref"])),
++        ("div", HashSet::from(ALERTS)),
++        ("p", HashSet::from(["markdown-alert-title"])),
++        ("section", HashSet::from(["footnotes"])),
++        ("sup", HashSet::from(["footnote-ref"])),
++        ("ul", HashSet::from(["contains-task-list"])),
++        ("ol", HashSet::from(["contains-task-list"])),
++        ("li", HashSet::from(["task-list-item"])),
++    ]);
++    ammonia::Builder::default()
++        .add_tags(["input", "section", "picture", "source", "tfoot"])
++        .add_generic_attributes(["id", "align"])
++        .add_tag_attributes("details", ["open"])
++        .add_tag_attributes("source", ["media", "srcset", "type"])
++        .add_tag_attributes("input", ["checked"])
++        // A document can hold check boxes that show a state, and no other form control.
++        .set_tag_attribute_value("input", "type", "checkbox")
++        .set_tag_attribute_value("input", "disabled", "")
++        .allowed_classes(classes)
++        .link_rel(None)
++        .clean(html)
++        .to_string()
++}
++
++pub fn markdown_to_page(markdown: &str) -> String {
++    let markdown = markdown.strip_prefix('\u{feff}').unwrap_or(markdown);
++    format!(
++        "<meta name=\"color-scheme\" content=\"light dark\"><style>{STYLE}</style><body>{}",
++        sanitize(&convert(markdown))
++    )
++}
++
++/// Calls `on_page` once, with the page as UTF-8 that is valid during the call.
++///
++/// # Safety
++/// `markdown` must point to `length` bytes, and `context` must be what `on_page` expects.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn rust_markdown_to_page(
++    markdown: *const u8,
++    length: usize,
++    context: *mut c_void,
++    on_page: unsafe extern "C" fn(*mut c_void, *const u8, usize),
++) {
++    let bytes = if length == 0 {
++        &[]
++    } else {
++        // SAFETY: The caller passes `length` readable bytes.
++        unsafe { std::slice::from_raw_parts(markdown, length) }
++    };
++    let page = markdown_to_page(&String::from_utf8_lossy(bytes));
++    // SAFETY: The caller passes a matching callback and context.
++    unsafe { on_page(context, page.as_ptr(), page.len()) };
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn body(markdown: &str) -> String {
++        sanitize(&convert(markdown))
++    }
++
++    fn assert_has(markdown: &str, parts: &[&str]) {
++        let html = body(markdown);
++        for part in parts {
++            assert!(html.contains(part), "no {part:?} in {html:?}");
++        }
++    }
++
++    #[test]
++    fn github_extensions() {
++        assert_has("# Big Title", &["<h1 id=\"big-title\">Big Title"]);
++        assert_has("| a | b |\n|---|--:|\n| 1 | 2 |", &["<table>", "<th>a</th>", "<td align=\"right\">2</td>"]);
++        assert_has("- [x] done\n- [ ] open", &["type=\"checkbox\"", "checked", "disabled", "task-list-item"]);
++        assert_has("~~old~~ https://example.com", &["<del>old</del>", "<a href=\"https://example.com\">"]);
++        assert_has("> [!NOTE]\n> text", &["class=\"markdown-alert markdown-alert-note\"", "markdown-alert-title"]);
++        assert_has("a[^1]\n\n[^1]: note", &["id=\"fn-1\"", "href=\"#fn-1\"", "class=\"footnotes\""]);
++        assert_has("```rust\nlet a = \"<b>\";\n```", &["<pre><code", "&lt;b&gt;"]);
++    }
++
++    #[test]
++    fn relative_addresses_stay() {
++        assert_has("[a](docs/a.md#b) ![p](../p.png)", &["href=\"docs/a.md#b\"", "src=\"../p.png\""]);
++    }
++
++    #[test]
++    fn harmless_html_stays() {
++        assert_has(
++            "<p align=\"center\"><img src=\"l.png\" width=\"90\"></p>\n\n<details open><summary>More</summary>\n\n**in**\n\n</details>",
++            &["<p align=\"center\">", "width=\"90\"", "<details open=\"\">", "<summary>More</summary>", "<strong>in</strong>"],
++        );
++    }
++
++    #[test]
++    fn nothing_can_run() {
++        for markdown in [
++            "<script>evil()</script>",
++            "<img src=x onerror=evil()>",
++            "[a](javascript:evil())",
++            "[a](JaVa&#115;cript:evil())",
++            "<a href=\"data:text/html,evil()\">a</a>",
++            "<iframe srcdoc=\"evil()\"></iframe>",
++            "<svg onload=evil()><script>evil()</script></svg>",
++            "<math><mtext><style><img src=x onerror=evil()></style></mtext></math>",
++            "<style>evil()</style>",
++            "<p style=\"background:url(evil())\">a</p>",
++            "<form action=evil()><button formaction=evil()>a</button></form>",
++            "<object data=evil()></object><embed src=evil()>",
++            "<meta http-equiv=refresh content=\"0;url=evil()\"><base href=evil()><link rel=stylesheet href=evil()>",
++            "```\"onload=evil()\ncode\n```",
++        ] {
++            let html = body(markdown);
++            assert!(!html.contains("evil()"), "{markdown:?} gives {html:?}");
++        }
++        let html = body("<input type=password name=a autofocus>");
++        assert!(html.contains("type=\"checkbox\"") && !html.contains("password") && !html.contains("autofocus"));
++    }
++
++    #[test]
++    fn odd_documents() {
++        assert_eq!(body(""), "");
++        assert!(!markdown_to_page("\u{feff}# T").contains('\u{feff}'));
++        body(&"> ".repeat(20_000));
++        body(&"<div>".repeat(20_000));
++        body(&"[".repeat(50_000));
++    }
++}
+diff --git a/Libraries/LibWebCommon/HTML/DocumentLoading.cpp b/Libraries/LibWebCommon/HTML/DocumentLoading.cpp
+index 3f7f9b36a..52f1f897e 100644
+--- a/Libraries/LibWebCommon/HTML/DocumentLoading.cpp
++++ b/Libraries/LibWebCommon/HTML/DocumentLoading.cpp
+@@ -48,6 +48,8 @@ Optional<DocumentLoadingAlgorithm> document_loading_algorithm_for_type(MimeSniff
+     if (type.is_javascript()
+         || type.is_json()
+         || type.essence() == "text/css"_string
++        // AD-HOC: load_text_document() shows Markdown as a formatted page.
++        || type.essence() == "text/markdown"_string
+         || type.essence() == "text/plain"_string
+         || type.essence() == "text/vtt"_string) {
+         return DocumentLoadingAlgorithm::Text;

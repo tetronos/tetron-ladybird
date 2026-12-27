@@ -30,6 +30,7 @@ scripts/ladybird-build.sh > ../engine-<tag>-<arch>.log 2>&1; echo ENGINE_EXIT $?
 
 1. Change `ladybird.tag`, then `scripts/ladybird-build.sh`. A patch in `engine-patches/` that no longer applies stops the build: redo it against the new source.
 2. Expect new build dependencies (`docker/Dockerfile`). 2026.50.2 needed `libpipewire-0.3-dev` and GNU Make 4.4.
+   `markdown.patch` pins comrak and ammonia in `Libraries/LibWeb/Rust/Cargo.toml` and leaves `Cargo.lock` out, because that file changes with every tag: the build adds the entries, and `ladybird-fetch.sh` drops them before it moves to another tag. Its unit tests are in `Libraries/LibWeb/Rust/src/markdown.rs`.
    The patches come off in reverse order of their names and go on in order, so one may build on another.
 3. Expect API changes in `frontend/`. Check that it still renders text in the right place, that find in page does not dim the page, and `about:settings`.
 4. Expect new helper programs and libraries: check what the release scripts include and exclude, and the `soname_map` in `packaging/deb.toml`.
