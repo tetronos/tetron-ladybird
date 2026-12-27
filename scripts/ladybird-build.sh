@@ -71,6 +71,9 @@ run "
     # The toolchain of rust-toolchain.toml, installed once here: otherwise
     # parallel cargo calls in the build install it at the same time and break it.
     rustup toolchain install
+    # Adds the crates of our patches to Cargo.lock before the build: its license
+    # step (LICENSES.txt, about:licenses) wants the file complete (--locked).
+    cargo metadata --format-version 1 > /dev/null
     # ladybird.py bootstraps vcpkg, builds third-party dependencies and configures
     # the preset build directory (Build/release), then builds everything.
     python3 Meta/ladybird.py build --preset $preset
