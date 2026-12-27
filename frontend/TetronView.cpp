@@ -25,6 +25,7 @@
 #include <LibWebView/URL.h>
 
 #include <math.h>
+#include <sys/stat.h>
 
 #include "Browser.h"
 #include "GpuSetting.h"
@@ -755,8 +756,30 @@ static constexpr StringView source_script = R"~~~((()=>{let t=null;try{const x=n
 if(t===null){const d=document.doctype;t=(d?'<!DOCTYPE '+d.name+'>\n':'')+document.documentElement.outerHTML}
 return '\u0001tetron-source\n'+t})())~~~"sv;
 
+// A local file is read here: a page can not fetch file: addresses, and the
+// document is not the file (Markdown is shown as the page made from it).
+static Optional<ByteString> local_file_source(URL::URL const& url)
+{
+    if (url.scheme() != "file"sv)
+        return {};
+    auto path = url.file_path();
+    if (struct stat st; ::stat(path.characters(), &st) != 0 || !S_ISREG(st.st_mode))
+        return {};
+    auto file = Core::File::open(path, Core::File::OpenMode::Read);
+    if (file.is_error())
+        return {};
+    auto bytes = file.value()->read_until_eof();
+    if (bytes.is_error())
+        return {};
+    return ByteString { bytes.value().bytes() };
+}
+
 void TetronView::request_source()
 {
+    if (auto source = local_file_source(url()); source.has_value()) {
+        tetron_ui_source(m_ui, m_id, source->characters());
+        return;
+    }
     js_console_input(MUST(String::from_utf8(source_script)));
 }
 
