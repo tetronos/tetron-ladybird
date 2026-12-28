@@ -236,7 +236,7 @@ pub extern "C" fn tetron_ui_cli(argc: c_int, argv: *const *const c_char) -> c_in
              Ctrl+D bookmark, Alt+Left/Right back/forward, Ctrl+R reload, Ctrl+Q quit.\n\
              Alt+J labels everything on screen (links, buttons, fields, tabs): type a label to open it;\n\
              Alt+K the same, links in a background tab. Alt+N/Alt+P next/previous tab, Alt+O home,\n\
-             Alt+Y copy the address, F1 all keys.\n\
+             Alt+Y copy the address, Alt++/Alt+-/Alt+0 zoom, F1 all keys.\n\
              Mouse: everything has a button; right click for the menu (on the address field: copy the\n\
              address, plain or as a Markdown link), middle click opens a link in a new tab.\n\
              In the address field Ctrl+C copies and Ctrl+X cuts."

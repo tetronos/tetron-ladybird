@@ -50,6 +50,8 @@ pub mod kind {
     pub const WHEEL: u32 = 10;
     pub const PASTE: u32 = 11;
     pub const RESIZE: u32 = 12;
+    /// Page zoom: a = percent.
+    pub const ZOOM: u32 = 13;
     pub const NEW_TAB: u32 = 14;
     pub const CLOSE_TAB: u32 = 15;
     pub const ACTIVATE_TAB: u32 = 16;
@@ -128,6 +130,8 @@ const LINKS_TIMEOUT: Duration = Duration::from_secs(2);
 /// What a top bar button does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Button {
+    /// The zoom in the status line: back to 100%.
+    ZoomReset,
     Back,
     Forward,
     ReloadOrStop,
@@ -164,6 +168,17 @@ struct Page {
     screen: bool,
     /// The tab shows one image (its own address, not a page with pictures).
     image: bool,
+    /// Page zoom in percent; 0 before the first change, which is 100.
+    zoom: u32,
+}
+
+/// The steps of the page zoom in percent, as in desktop browsers.
+const ZOOM_STEPS: [u32; 15] = [30, 50, 67, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500];
+
+impl Page {
+    fn zoom(&self) -> u32 {
+        if self.zoom == 0 { 100 } else { self.zoom }
+    }
 }
 
 /// The x of a drag point at a cell's edge: `middle` is the cell's middle,
@@ -275,7 +290,6 @@ const DIALOG_BORDER: Color = Color::new(120, 120, 120);
 
 pub struct App {
     size: TermSize,
-    zoom: f64,
     /// Tabs in strip order, by engine tab id, and the active one (0 before
     /// the engine opened any).
     tabs: Vec<(u32, Page)>,
@@ -356,7 +370,6 @@ impl App {
     pub fn new(size: TermSize, start_url: &str) -> App {
         let mut app = App {
             size,
-            zoom: 1.0,
             tabs: Vec::new(),
             active: 0,
             no_page: Page { url: start_url.to_owned(), ..Default::default() },
@@ -575,6 +588,35 @@ impl App {
         }
     }
 
+    /// Page zoom of the active tab: a step up (1) or down (-1), or 100% (0).
+    /// The page lays out as in a smaller or larger window. Its pictures and
+    /// spaces change size, its letters can not: they are the terminal's.
+    /// In a tab that shows an image, the image's own zoom (its keys).
+    fn zoom(&mut self, step: i32) {
+        if self.page().image {
+            let ch = match step { 0 => '0', 1.. => '+', _ => '-' };
+            self.send(Msg { kind: kind::KEY, a: ch as i32, ..Default::default() });
+            return;
+        }
+        let was = self.page().zoom();
+        let zoom = match step {
+            0 => 100,
+            1.. => ZOOM_STEPS.into_iter().find(|&z| z > was).unwrap_or(was),
+            _ => ZOOM_STEPS.into_iter().rev().find(|&z| z < was).unwrap_or(was),
+        };
+        self.set_notice(format!("zoom {zoom}%"));
+        if zoom == was {
+            return;
+        }
+        let tab = self.active;
+        if let Some(page) = self.page_of(tab) {
+            page.zoom = zoom;
+        }
+        // The labels are for places on the page that move now.
+        self.links = None;
+        self.send(Msg { kind: kind::ZOOM, a: zoom as i32, tab, ..Default::default() });
+    }
+
     /// The scale depends on what the active tab shows: tell the engine when it
     /// is another one than before, after a tab change for example. Called
     /// before the messages go out.
@@ -630,13 +672,14 @@ impl App {
     /// Page size in device pixels and the device pixel ratio for the engine.
     ///
     /// The page is rendered at cell_px() device pixels per cell and laid out
-    /// as if a cell were as wide as a real terminal cell in CSS pixels
-    /// (divided by zoom). So text wraps where it would on a desktop browser
-    /// window of the terminal's pixel size, whatever the scale.
+    /// as if a cell were as wide as a real terminal cell in CSS pixels. So
+    /// text wraps where it would on a desktop browser window of the
+    /// terminal's pixel size, whatever the scale. (The engine multiplies the
+    /// ratio by the tab's zoom, see `zoom`.)
     pub fn viewport(&self) -> (u32, u32, f64) {
         let (cell_w, _) = self.size.cell_px();
         let (px_w, px_h) = self.cell_px();
-        let ratio = px_w as f64 * self.zoom / cell_w;
+        let ratio = px_w as f64 / cell_w;
         (self.size.cols * px_w, self.page_rows() * px_h, ratio)
     }
 
@@ -914,6 +957,7 @@ impl App {
             Action::Media(a) => self.send(Msg { kind: kind::MEDIA, a, ..Default::default() }),
             Action::Bookmark => self.bookmark_page(),
             Action::Find => self.open_find(),
+            Action::Zoom(step) => self.zoom(step),
             Action::ShowKeys => self.show_keys(),
             Action::Press(ch, key, mods) => self.key(ch, key, mods),
             Action::LinkLabels(background) => self.toggle_links(background),
@@ -1359,6 +1403,7 @@ impl App {
             Button::FindClose => self.close_find(),
             Button::DialogOk => self.answer_dialog(true),
             Button::DialogCancel => self.answer_dialog(false),
+            Button::ZoomReset => self.zoom(0),
             Button::StopSharing(tab) => self.send(Msg { kind: kind::SCREEN_STOP, tab, ..Default::default() }),
             Button::Permission(button) => self.answer_permission(button),
             _ => (),
@@ -1631,6 +1676,11 @@ impl App {
             (Key::None, 'n', ALT) => self.cycle_tab(1),
             (Key::None, 'p', ALT) => self.cycle_tab(-1),
             (Key::None, 'o', ALT) => self.press(Button::Home),
+            // (Ctrl with these is the font size in most terminals. '=' is '+'
+            // without Shift on many keyboards.)
+            (Key::None, '+' | '=', m) if m & !SHIFT == ALT => self.zoom(1),
+            (Key::None, '-' | '_', m) if m & !SHIFT == ALT => self.zoom(-1),
+            (Key::None, '0', ALT) => self.zoom(0),
             (Key::None, 'y', ALT) => {
                 let url = self.page().url.clone();
                 self.run(Action::Copy(url));
@@ -1905,7 +1955,18 @@ impl App {
                 x += screen.draw_text(&mut cells, x, row, &count, if no_match { NOTICE_FG } else { STATUS_FG }, STATUS_BG, cols.saturating_sub(x)) + 2;
             }
         }
-        let room = cols.saturating_sub(x);
+        // A zoomed page says so at the right end; a click there is 100% again.
+        let mut end = cols;
+        if self.page().zoom() != 100 && !self.page().image {
+            let label = format!(" {}% ", self.page().zoom());
+            let width = label.len() as u32;
+            if x + width < cols {
+                end = cols - width;
+                screen.draw_text(&mut cells, end, row, &label, BAR_FG, STATUS_BG, width);
+                self.buttons.push((row, end, cols, Button::ZoomReset));
+            }
+        }
+        let room = end.saturating_sub(x);
         if let Some(open) = &self.links {
             let what = if open.background { "Type a label: opens in a background tab, Esc closes" } else { "Type a label: opens here, Esc closes" };
             screen.draw_text(&mut cells, x, row, what, NOTICE_FG, STATUS_BG, room);
@@ -1972,6 +2033,35 @@ mod tests {
         assert_eq!(app.scale(), 2, "capped");
         app.set_graphics(Graphics::Cells, 4, true);
         assert_eq!(app.scale(), 1);
+    }
+
+    #[test]
+    fn page_zoom_in_steps_for_each_tab() {
+        let mut app = app();
+        app.tab_opened(2, false);
+        app.take_messages();
+        let mut press = |app: &mut App, ch, mods| {
+            app.handle(Input::Key { ch, key: Key::None, mods });
+            app.take_messages()
+        };
+        let zoom = |tab, a| vec![Msg { kind: kind::ZOOM, tab, a, ..Default::default() }];
+        assert_eq!(press(&mut app, '+', ALT), zoom(1, 110));
+        assert_eq!(press(&mut app, '=', ALT), zoom(1, 125));
+        assert_eq!(press(&mut app, '-', ALT), zoom(1, 110));
+        app.tab_activated(2);
+        app.take_messages();
+        assert_eq!(press(&mut app, '-', ALT), zoom(2, 90), "each tab has its own");
+        app.tab_activated(1);
+        app.take_messages();
+        assert_eq!(press(&mut app, '0', ALT), zoom(1, 100));
+        assert!(press(&mut app, '0', ALT).is_empty(), "no change, no message");
+        for _ in 0..20 {
+            press(&mut app, '+', ALT);
+        }
+        assert_eq!(app.page().zoom(), 500);
+        // An image has a zoom of its own; the plain keys stay the page's.
+        app.set_image_page(1, true);
+        assert_eq!(press(&mut app, '+', ALT), press(&mut app, '+', 0));
     }
 
     #[test]
