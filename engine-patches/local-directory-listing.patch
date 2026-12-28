@@ -1,7 +1,7 @@
-Local folders open as a page that lists their files. The engine has this page, but since the browser process loads the address itself (instead of the page process) it stopped at "Is a directory".
+Local folders open as a page that lists their files, and local files with text in them (source code, scripts, logs, configuration files) open as plain text, whatever they are called. The engine has the folder page, but its browser process loads file: addresses itself and refused folders. It guesses the type of a file from a short list of name endings, and would download everything else (.py, .rs, Makefile).
 
 diff --git a/Libraries/LibWebView/FetchController.cpp b/Libraries/LibWebView/FetchController.cpp
-index 08ac6a636..929832b81 100644
+index 08ac6a636..6c1687d90 100644
 --- a/Libraries/LibWebView/FetchController.cpp
 +++ b/Libraries/LibWebView/FetchController.cpp
 @@ -24,6 +24,7 @@
@@ -20,7 +20,35 @@ index 08ac6a636..929832b81 100644
  #include <LibWebCommon/HighResolutionTime/Clocks.h>
  #include <LibWebCommon/Loader/ContentBlocking.h>
  #include <LibWebCommon/Loader/FileResponseHeaders.h>
-@@ -249,18 +251,24 @@ void NetworkLoader::load_local_file(Web::Fetch::Engine::NetworkLoadRequest& requ
+@@ -241,6 +243,27 @@ void NetworkLoader::load_local_resource(Web::Fetch::Engine::NetworkLoadRequest&
+     });
+ }
+ 
++// Whether a local file with this type, guessed from its name, is shown as plain text: source code, scripts, logs and
++// configuration files mostly have a type that is unknown or has no page of its own, and would be downloaded. What the
++// file holds decides, so no list of extensions is needed.
++static bool should_show_local_file_as_text(StringView mime_type, ReadonlyBytes contents)
++{
++    if (!mime_type.is_one_of("application/octet-stream"sv, "text/csv"sv, "text/x-shellscript"sv))
++        return false;
++
++    // UTF-16 text has zero bytes, and is known by its byte order mark.
++    if (contents.starts_with(to_array<u8>({ 0xFE, 0xFF })) || contents.starts_with(to_array<u8>({ 0xFF, 0xFE })))
++        return true;
++
++    // https://mimesniff.spec.whatwg.org/#binary-data-byte
++    // The start of the file is enough to tell, as in Git and grep.
++    for (auto byte : contents.trim(8000)) {
++        if (byte <= 0x08 || byte == 0x0B || (byte >= 0x0E && byte <= 0x1A) || (byte >= 0x1C && byte <= 0x1F))
++            return false;
++    }
++    return true;
++}
++
+ void NetworkLoader::load_local_file(Web::Fetch::Engine::NetworkLoadRequest& request, OnHeadersReceived on_headers_received, OnDataReceived on_data_received, OnComplete on_complete)
+ {
+     if (m_may_read_local_file == MayReadLocalFile::No) {
+@@ -249,18 +272,24 @@ void NetworkLoader::load_local_file(Web::Fetch::Engine::NetworkLoadRequest& requ
      }
  
      // NB: The UI process reads the file off its main thread, and answers on the loop the fetch runs on.
@@ -49,7 +77,7 @@ index 08ac6a636..929832b81 100644
          };
          auto local_file = read_local_file();
          event_loop->deferred_invoke([path = move(path), local_file = move(local_file), on_headers_received = move(on_headers_received), on_data_received = move(on_data_received), on_complete = move(on_complete)] mutable {
-@@ -269,7 +277,10 @@ void NetworkLoader::load_local_file(Web::Fetch::Engine::NetworkLoadRequest& requ
+@@ -269,7 +298,12 @@ void NetworkLoader::load_local_file(Web::Fetch::Engine::NetworkLoadRequest& requ
                  on_complete(false, {}, error, {});
                  return;
              }
@@ -58,6 +86,8 @@ index 08ac6a636..929832b81 100644
 +            auto headers = local_file.value().is_directory
 +                ? HTTP::HeaderList::create({ { "Content-Type"sv, "text/html; charset=UTF-8"sv } })
 +                : Web::response_headers_for_file(path, local_file.value().contents.size(), local_file.value().modified_time);
++            if (!local_file.value().is_directory && should_show_local_file_as_text(headers->get("Content-Type"sv).value_or({}), local_file.value().contents))
++                headers->set({ "Content-Type"sv, "text/plain"sv });
              on_headers_received(nullptr, *headers, {}, {}, Requests::CacheState::NotCached);
              on_data_received(nullptr, Requests::ResponseData::from_bytes(local_file.value().contents));
              on_complete(true, {}, {}, {});
