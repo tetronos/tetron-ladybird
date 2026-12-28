@@ -1,0 +1,1193 @@
+diff --git a/Libraries/LibJS/Rust/src/runtime/date.rs b/Libraries/LibJS/Rust/src/runtime/date.rs
+index 29e2762ca..d960be12b 100644
+--- a/Libraries/LibJS/Rust/src/runtime/date.rs
++++ b/Libraries/LibJS/Rust/src/runtime/date.rs
+@@ -492,6 +492,15 @@ pub fn clip_double_to_sane_time(value: f64) -> i64 {
+ }
+ 
+ // 21.4.1.20 GetNamedTimeZoneEpochNanoseconds ( timeZoneIdentifier, year, month, day, hour, minute, second, millisecond, microsecond, nanosecond ), https://tc39.es/ecma262/#sec-getnamedtimezoneepochnanoseconds
++/// tetron-ladybird: a time zone that LibUnicode can not look up (ICU's data is missing or damaged) counts as UTC. A page
++/// then shows the wrong hour, which is better than none: these lookups ended the page's process before.
++fn offset_or_utc(offset: Option<UnicodeTimeZoneOffset>) -> UnicodeTimeZoneOffset {
++    offset.unwrap_or(UnicodeTimeZoneOffset {
++        offset_nanoseconds: 0,
++        in_dst: unicode_time_zone::InDST::No,
++    })
++}
++
+ // 14.6.3 GetNamedTimeZoneEpochNanoseconds ( timeZoneIdentifier, isoDateTime ), https://tc39.es/proposal-temporal/#sec-getnamedtimezoneepochnanoseconds
+ pub fn get_named_time_zone_epoch_nanoseconds(
+     time_zone_identifier: Utf16View<'_>,
+@@ -501,7 +510,13 @@ pub fn get_named_time_zone_epoch_nanoseconds(
+     let milliseconds = local_nanoseconds.div_floor(&NANOSECONDS_PER_MILLISECOND);
+     let local_time = UnixDateTime::from_milliseconds_since_epoch(clip_bigint_to_sane_time(&milliseconds));
+ 
+-    let offsets = unicode_time_zone::disambiguated_time_zone_offsets(time_zone_identifier, local_time);
++    let mut offsets = unicode_time_zone::disambiguated_time_zone_offsets(time_zone_identifier, local_time);
++    // No offset is also the answer for a local time that a change of the clock skips: only a failed lookup is UTC.
++    if offsets.is_empty()
++        && unicode_time_zone::time_zone_offset(time_zone_identifier, local_time, TimeZoneTime::Utc).is_none()
++    {
++        offsets.push(offset_or_utc(None));
++    }
+ 
+     offsets
+         .iter()
+@@ -518,7 +533,7 @@ pub fn get_named_time_zone_offset_nanoseconds(
+     let seconds = epoch_nanoseconds.div_floor(&NANOSECONDS_PER_SECOND.clone());
+     let time = UnixDateTime::from_seconds_since_epoch(clip_bigint_to_sane_time(&seconds));
+ 
+-    unicode_time_zone::time_zone_offset(time_zone_identifier, time, TimeZoneTime::Utc).expect("offset.has_value()")
++    offset_or_utc(unicode_time_zone::time_zone_offset(time_zone_identifier, time, TimeZoneTime::Utc))
+ }
+ 
+ // 21.4.1.21 GetNamedTimeZoneOffsetNanoseconds ( timeZoneIdentifier, epochNanoseconds ), https://tc39.es/ecma262/#sec-getnamedtimezoneoffsetnanoseconds
+@@ -530,7 +545,7 @@ pub fn get_named_time_zone_offset_milliseconds(
+     let seconds = epoch_milliseconds / 1000.0;
+     let time = UnixDateTime::from_seconds_since_epoch(clip_double_to_sane_time(seconds));
+ 
+-    unicode_time_zone::time_zone_offset(time_zone_identifier, time, TimeZoneTime::Utc).expect("offset.has_value()")
++    offset_or_utc(unicode_time_zone::time_zone_offset(time_zone_identifier, time, TimeZoneTime::Utc))
+ }
+ 
+ /// The cached SystemTimeZoneIdentifier(), as code units, so that it can be shared by the threads of the agents.
+@@ -680,11 +695,11 @@ pub fn utc_time(time: f64) -> f64 {
+     else {
+         // Steps 5.a-f use the offset before the transition for both skipped and repeated local times.
+         let local_time = UnixDateTime::from_milliseconds_since_epoch(time as i64);
+-        let Some(offset) =
+-            unicode_time_zone::time_zone_offset(system_time_zone_identifier, local_time, TimeZoneTime::Local)
+-        else {
+-            return f64::NAN;
+-        };
++        let offset = offset_or_utc(unicode_time_zone::time_zone_offset(
++            system_time_zone_identifier,
++            local_time,
++            TimeZoneTime::Local,
++        ));
+         offset.offset_nanoseconds as f64
+     };
+ 
+diff --git a/Libraries/LibJS/Rust/src/runtime/intl/abstract_operations.rs b/Libraries/LibJS/Rust/src/runtime/intl/abstract_operations.rs
+index dc7fc1fb4..565bd1bab 100644
+--- a/Libraries/LibJS/Rust/src/runtime/intl/abstract_operations.rs
++++ b/Libraries/LibJS/Rust/src/runtime/intl/abstract_operations.rs
+@@ -403,9 +403,17 @@ pub fn get_available_named_time_zone_identifier(
+     // 1. For each element record of AvailableNamedTimeZoneIdentifiers(), do
+     // a. If record.[[Identifier]] is an ASCII-case-insensitive match for timeZoneIdentifier, return record.
+     // 2. Return EMPTY.
+-    available_named_time_zone_identifiers()
++    let records = available_named_time_zone_identifiers();
++    let found = records
+         .iter()
+-        .find(|record| equals_ignoring_ascii_case(Utf16View::of_string(&record.identifier), time_zone_identifier))
++        .find(|record| equals_ignoring_ascii_case(Utf16View::of_string(&record.identifier), time_zone_identifier));
++
++    // tetron-ladybird: only UTC is known when ICU's data is missing or damaged. The name of a zone ("Europe/Paris") is
++    // then UTC, as in every other lookup, and does not stop the script that asks for it.
++    if found.is_none() && records.len() == 1 && time_zone_identifier.to_utf8().contains('/') {
++        return records.first();
++    }
++    found
+ }
+ 
+ // 6.6.1 IsWellFormedUnitIdentifier ( unitIdentifier ), https://tc39.es/ecma402/#sec-iswellformedunitidentifier
+diff --git a/Libraries/LibUnicode/CaseMapping.cpp b/Libraries/LibUnicode/CaseMapping.cpp
+index 8e7e53e26..a8459d55f 100644
+--- a/Libraries/LibUnicode/CaseMapping.cpp
++++ b/Libraries/LibUnicode/CaseMapping.cpp
+@@ -5,13 +5,45 @@
+  */
+ 
+ #include <LibUnicode/ICU.h>
++#include <LibUnicode/Segmenter.h>
+ #include <LibUnicode/TextMapping.h>
+ #include <unicode/casemap.h>
+ #include <unicode/edits.h>
+ #include <unicode/stringoptions.h>
++#include <unicode/uchar.h>
++#include <unicode/utf16.h>
+ 
+ namespace Unicode {
+ 
++// tetron-ladybird: when ICU can not map the text, because its data is missing or damaged (title case needs it to find
++// the words). Letters whose other case has another length stay as they are, so no edits have to be reported.
++static void apply_simple_case_mapping_to(Utf16View const& string, CaseMapping mapping, UnicodeTextMappingOutput output)
++{
++    auto length = string.length_in_code_units();
++    auto* destination = reinterpret_cast<char16_t*>(output.allocate_text(output.context, length));
++    for (size_t i = 0; i < length; ++i)
++        destination[i] = string.code_unit_at(i);
++
++    auto segmenter = Segmenter::create_fallback(SegmenterGranularity::Word);
++    segmenter->set_segmented_text(Utf16View { destination, length });
++    for (size_t i = 0; i < length;) {
++        auto code_point = static_cast<UChar32>(string.code_point_at(i));
++        auto width = U16_LENGTH(code_point);
++        auto mapped = code_point;
++        if (mapping == CaseMapping::Lowercase)
++            mapped = u_tolower(code_point);
++        else if (mapping == CaseMapping::Uppercase)
++            mapped = u_toupper(code_point);
++        else if (segmenter->is_boundary(i))
++            mapped = u_totitle(code_point);
++        if (U16_LENGTH(mapped) == width) {
++            size_t offset = i;
++            U16_APPEND_UNSAFE(destination, offset, mapped);
++        }
++        i += width;
++    }
++}
++
+ static void apply_case_mapping_to(Utf16View const& string, CaseMapping mapping, Optional<Utf16View> const& locale, bool preserve_existing, UnicodeTextMappingOutput output)
+ {
+     auto icu_source = icu_string(string);
+@@ -45,8 +77,10 @@ static void apply_case_mapping_to(Utf16View const& string, CaseMapping mapping,
+ 
+     UErrorCode status = U_ZERO_ERROR;
+     auto const destination_length = map(nullptr, 0, nullptr, status);
+-    if (status != U_BUFFER_OVERFLOW_ERROR)
+-        verify_icu_success(status);
++    if (status != U_BUFFER_OVERFLOW_ERROR && icu_failure(status)) {
++        apply_simple_case_mapping_to(string, mapping, output);
++        return;
++    }
+ 
+     status = U_ZERO_ERROR;
+     auto* destination = reinterpret_cast<char16_t*>(output.allocate_text(output.context, destination_length));
+diff --git a/Libraries/LibUnicode/Collator.cpp b/Libraries/LibUnicode/Collator.cpp
+index 35a356780..bb309a6fd 100644
+--- a/Libraries/LibUnicode/Collator.cpp
++++ b/Libraries/LibUnicode/Collator.cpp
+@@ -341,6 +341,131 @@ private:
+     NonnullOwnPtr<icu::Collator> m_collator;
+ };
+ 
++// tetron-ladybird: comparing and searching text when ICU can not, because its data is missing or damaged. In the order
++// of the code points, without regard to case unless asked for it.
++class FallbackCollator final : public Collator {
++public:
++    explicit FallbackCollator(Sensitivity sensitivity)
++        : m_sensitivity(sensitivity)
++    {
++    }
++
++    virtual Order compare(Utf16View const& lhs, Utf16View const& rhs) const override
++    {
++        // Letters first, and their case only between texts that are the same without it.
++        auto order = compare(lhs, rhs, true);
++        if (order == Order::Equal && first_is_one_of(m_sensitivity, Sensitivity::Case, Sensitivity::Variant)) {
++            // Small letters come before capitals, as in ICU.
++            order = compare(rhs, lhs, false);
++        }
++        return order;
++    }
++
++    virtual NonnullOwnPtr<SubstringSearcher> create_substring_searcher(Utf16View const& haystack, Utf16View const& needle) const override
++    {
++        return make<Searcher<SubstringSearcher>>(needle, haystack, ignores_case());
++    }
++
++    virtual NonnullOwnPtr<NeedleSearcher> create_needle_searcher(Utf16View const& needle) const override
++    {
++        return make<FallbackNeedleSearcher>(needle, ignores_case());
++    }
++
++    virtual Sensitivity sensitivity() const override { return m_sensitivity; }
++    virtual bool ignore_punctuation() const override { return false; }
++
++    static u32 fold(u32 code_point, bool ignore_case)
++    {
++        return ignore_case ? static_cast<u32>(u_foldCase(static_cast<UChar32>(code_point), U_FOLD_CASE_DEFAULT)) : code_point;
++    }
++
++private:
++    template<typename Base>
++    class Searcher : public Base {
++    public:
++        AK_ALLOC_WITH_KMALLOC;
++
++        Searcher(Utf16View const& needle, Utf16View const& haystack, bool ignore_case)
++            : m_needle(Utf16String::from_utf16(needle))
++            , m_haystack(haystack)
++            , m_ignore_case(ignore_case)
++        {
++        }
++
++        virtual Optional<Match> find_from(size_t start) override
++        {
++            auto needle = m_needle.utf16_view();
++            if (needle.is_empty())
++                return {};
++            for (; start < m_haystack.length_in_code_units(); start += width(m_haystack.code_point_at(start))) {
++                auto end = start;
++                size_t matched = 0;
++                while (matched < needle.length_in_code_units() && end < m_haystack.length_in_code_units()) {
++                    auto wanted = needle.code_point_at(matched);
++                    auto found = m_haystack.code_point_at(end);
++                    if (fold(wanted, m_ignore_case) != fold(found, m_ignore_case))
++                        break;
++                    matched += width(wanted);
++                    end += width(found);
++                }
++                if (matched == needle.length_in_code_units()) {
++                    m_next = end;
++                    return Match { .start = start, .end = end };
++                }
++            }
++            m_next = m_haystack.length_in_code_units();
++            return {};
++        }
++
++    protected:
++        static size_t width(u32 code_point) { return AK::UnicodeUtils::code_unit_length_for_code_point(code_point); }
++
++        Utf16String m_needle;
++        Utf16View m_haystack;
++        bool m_ignore_case { false };
++        size_t m_next { 0 };
++    };
++
++    class FallbackNeedleSearcher final : public Searcher<NeedleSearcher> {
++    public:
++        FallbackNeedleSearcher(Utf16View const& needle, bool ignore_case)
++            : Searcher(needle, {}, ignore_case)
++        {
++        }
++
++        virtual void set_haystack(Utf16View const& haystack) override
++        {
++            m_haystack = haystack;
++            m_next = 0;
++        }
++
++        virtual Optional<Match> next_match() override { return find_from(m_next); }
++    };
++
++    bool ignores_case() const { return first_is_one_of(m_sensitivity, Sensitivity::Base, Sensitivity::Accent); }
++
++    static Order compare(Utf16View const& lhs, Utf16View const& rhs, bool ignore_case)
++    {
++        size_t i = 0;
++        size_t j = 0;
++        while (i < lhs.length_in_code_units() && j < rhs.length_in_code_units()) {
++            auto left = lhs.code_point_at(i);
++            auto right = rhs.code_point_at(j);
++            i += AK::UnicodeUtils::code_unit_length_for_code_point(left);
++            j += AK::UnicodeUtils::code_unit_length_for_code_point(right);
++            left = fold(left, ignore_case);
++            right = fold(right, ignore_case);
++            if (left != right)
++                return left < right ? Order::Before : Order::After;
++        }
++        if (i < lhs.length_in_code_units())
++            return Order::After;
++        return j < rhs.length_in_code_units() ? Order::Before : Order::Equal;
++    }
++
++    Sensitivity m_sensitivity;
++};
++
+ NonnullOwnPtr<Collator> Collator::create(
+     Utf16View locale,
+     Usage usage,
+@@ -356,8 +481,10 @@ NonnullOwnPtr<Collator> Collator::create(
+ 
+     auto locale_with_usage = apply_usage_to_locale(locale_data.locale(), usage, collation);
+ 
+-    auto collator = adopt_own(*icu::Collator::createInstance(*locale_with_usage, status));
+-    verify_icu_success(status);
++    auto collator_or_null = adopt_own_if_nonnull(icu::Collator::createInstance(*locale_with_usage, status));
++    if (icu_failure(status) || !collator_or_null)
++        return adopt_own(*new FallbackCollator(sensitivity.value_or(Sensitivity::Variant)));
++    auto collator = collator_or_null.release_nonnull();
+ 
+     auto set_attribute = [&](UColAttribute attribute, UColAttributeValue value) {
+         collator->setAttribute(attribute, value, status);
+@@ -402,7 +529,11 @@ public:
+         : m_collator(Collator::create({}, Usage::Search, {}, sensitivity, CaseFirst::False, false, false))
+         , m_matches_case(sensitivity == Sensitivity::Variant)
+     {
+-        auto const& collator = static_cast<CollatorImpl const&>(*m_collator).rule_based_collator();
++        // tetron-ladybird: without ICU data the key is the letter itself, see compute_key.
++        auto const* collator_impl = dynamic_cast<CollatorImpl const*>(m_collator.ptr());
++        if (!collator_impl)
++            return;
++        auto const& collator = collator_impl->rule_based_collator();
+         m_elements = adopt_own(*collator.createCollationElementIterator(icu::UnicodeString {}));
+ 
+         UErrorCode status = U_ZERO_ERROR;
+@@ -465,6 +596,8 @@ private:
+     {
+         if (!can_have_search_key(code_point) || m_contraction_ends.contains(code_point))
+             return {};
++        if (!m_elements)
++            return (static_cast<u64>(FallbackCollator::fold(static_cast<u32>(code_point), !m_matches_case)) + 1) << 32;
+ 
+         UErrorCode status = U_ZERO_ERROR;
+         m_elements->setText(icu::UnicodeString { code_point }, status);
+diff --git a/Libraries/LibUnicode/DateTimeFormat.cpp b/Libraries/LibUnicode/DateTimeFormat.cpp
+index b444d3833..c636cbf9c 100644
+--- a/Libraries/LibUnicode/DateTimeFormat.cpp
++++ b/Libraries/LibUnicode/DateTimeFormat.cpp
+@@ -10,6 +10,7 @@
+ #include <AK/GenericShorthands.h>
+ #include <AK/StringBuilder.h>
+ #include <AK/TypeCasts.h>
++#include <AK/Utf16StringBuilder.h>
+ #include <LibUnicode/Calendars/AdjustedEraCalendar.h>
+ #include <LibUnicode/Calendars/ChineseDangiCalendar.h>
+ #include <LibUnicode/DateTimeFormat.h>
+@@ -749,6 +750,101 @@ private:
+     mutable OwnPtr<icu::DateIntervalFormat> m_range_formatter;
+ };
+ 
++// tetron-ladybird: dates when ICU can not format them, because its data is missing or damaged: "2026-07-01 12:00:00",
++// always in UTC. Shows the date, the time or both, whichever the page asked for a part of.
++class FallbackDateTimeFormat final : public DateTimeFormat {
++public:
++    FallbackDateTimeFormat(CalendarPattern pattern, bool shows_date, bool shows_time)
++        : m_pattern(move(pattern))
++        , m_shows_date(shows_date || !shows_time)
++        , m_shows_time(shows_time)
++    {
++        // The caller expects a pattern that was chosen.
++        if (!m_pattern.pattern.has_value())
++            m_pattern = CalendarPattern::create_from_pattern(m_shows_date ? (m_shows_time ? "yyyy-MM-dd HH:mm:ss"_string : "yyyy-MM-dd"_string) : "HH:mm:ss"_string);
++    }
++
++    virtual CalendarPattern const& chosen_pattern() const override { return m_pattern; }
++
++    virtual Utf16String format(double time) const override { return join(format_to_parts(time)); }
++    virtual Utf16String format_range(double start, double end) const override { return join(format_range_to_parts(start, end)); }
++
++    virtual Vector<Partition> format_to_parts(double time) const override
++    {
++        Vector<Partition> result;
++        append_parts(result, time, "shared"sv);
++        return result;
++    }
++
++    virtual Vector<Partition> format_range_to_parts(double start, double end) const override
++    {
++        if (format(start) == format(end))
++            return format_to_parts(start);
++        Vector<Partition> result;
++        append_parts(result, start, "startRange"sv);
++        append(result, "literal"sv, " - "sv, "shared"sv);
++        append_parts(result, end, "endRange"sv);
++        return result;
++    }
++
++private:
++    static Utf16String join(Vector<Partition> const& parts)
++    {
++        Utf16StringBuilder builder;
++        for (auto const& part : parts)
++            builder.append(part.value);
++        return builder.to_string();
++    }
++
++    static void append(Vector<Partition>& parts, StringView type, StringView value, StringView source)
++    {
++        parts.append({ Utf16String::from_utf8(type), Utf16String::from_utf8(value), Utf16String::from_utf8(source) });
++    }
++
++    void append_parts(Vector<Partition>& parts, double time, StringView source) const
++    {
++        auto seconds = static_cast<i64>(floor(time / 1000));
++        auto days = seconds / 86400;
++        auto second_of_day = seconds % 86400;
++        if (second_of_day < 0) {
++            second_of_day += 86400;
++            --days;
++        }
++
++        if (m_shows_date) {
++            // Days since 1970 to a date, counted in eras of 400 years that start on 1 March, so that a leap day is
++            // the last day of a year. https://howardhinnant.github.io/date_algorithms.html#civil_from_days
++            days += 719468;
++            auto era = (days >= 0 ? days : days - 146096) / 146097;
++            auto day_of_era = days - era * 146097;
++            auto year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36524 - day_of_era / 146096) / 365;
++            auto day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
++            auto shifted_month = (5 * day_of_year + 2) / 153;
++            auto day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
++            auto month = shifted_month < 10 ? shifted_month + 3 : shifted_month - 9;
++            auto year = year_of_era + era * 400 + (month <= 2 ? 1 : 0);
++            append(parts, "year"sv, ByteString::formatted("{:04}", year), source);
++            append(parts, "literal"sv, "-"sv, source);
++            append(parts, "month"sv, ByteString::formatted("{:02}", month), source);
++            append(parts, "literal"sv, "-"sv, source);
++            append(parts, "day"sv, ByteString::formatted("{:02}", day), source);
++        }
++        if (m_shows_date && m_shows_time)
++            append(parts, "literal"sv, " "sv, source);
++        if (m_shows_time) {
++            append(parts, "hour"sv, ByteString::formatted("{:02}", second_of_day / 3600), source);
++            append(parts, "literal"sv, ":"sv, source);
++            append(parts, "minute"sv, ByteString::formatted("{:02}", second_of_day / 60 % 60), source);
++            append(parts, "literal"sv, ":"sv, source);
++            append(parts, "second"sv, ByteString::formatted("{:02}", second_of_day % 60), source);
++        }
++    }
++
++    CalendarPattern m_pattern;
++    bool m_shows_date { true };
++    bool m_shows_time { true };
++};
++
+ NonnullOwnPtr<DateTimeFormat> DateTimeFormat::create_for_date_and_time_style(
+     Utf16View locale,
+     Utf16View time_zone_identifier,
+@@ -761,6 +857,9 @@ NonnullOwnPtr<DateTimeFormat> DateTimeFormat::create_for_date_and_time_style(
+ 
+     auto& locale_data = LocaleData::for_locale_or_default(locale);
+ 
++    if (!TimeZoneData::for_time_zone(time_zone_identifier).has_value() || !locale_data.date_time_pattern_generator().has_value())
++        return adopt_own(*new FallbackDateTimeFormat({}, date_style.has_value(), time_style.has_value()));
++
+     auto formatter = adopt_own(*as<icu::SimpleDateFormat>([&]() {
+         if (date_style.has_value() && time_style.has_value()) {
+             return icu::DateFormat::createDateTimeInstance(
+@@ -805,6 +904,11 @@ NonnullOwnPtr<DateTimeFormat> DateTimeFormat::create_for_pattern_options(
+ 
+     auto& locale_data = LocaleData::for_locale_or_default(locale);
+ 
++    if (!TimeZoneData::for_time_zone(time_zone_identifier).has_value() || !locale_data.date_time_pattern_generator().has_value())
++        return adopt_own(*new FallbackDateTimeFormat(options,
++            options.year.has_value() || options.month.has_value() || options.day.has_value() || options.weekday.has_value() || options.era.has_value(),
++            options.hour.has_value() || options.minute.has_value() || options.second.has_value() || options.day_period.has_value() || options.fractional_second_digits.has_value()));
++
+     icu::UnicodeString pattern;
+ 
+     if (options.pattern.has_value()) {
+diff --git a/Libraries/LibUnicode/DisplayNames.cpp b/Libraries/LibUnicode/DisplayNames.cpp
+index f370cec13..9eb67744c 100644
+--- a/Libraries/LibUnicode/DisplayNames.cpp
++++ b/Libraries/LibUnicode/DisplayNames.cpp
+@@ -172,7 +172,10 @@ Optional<Utf16String> time_zone_display_name(StringView locale, StringView time_
+     icu::UnicodeString time_zone_name;
+     auto type = in_dst == TimeZoneOffset::InDST::Yes ? UTZNM_LONG_DAYLIGHT : UTZNM_LONG_STANDARD;
+ 
+-    locale_data->time_zone_names().getDisplayName(icu_string(time_zone_identifier), type, time, time_zone_name);
++    auto time_zone_names = locale_data->time_zone_names();
++    if (!time_zone_names.has_value())
++        return {};
++    time_zone_names->getDisplayName(icu_string(time_zone_identifier), type, time, time_zone_name);
+     if (static_cast<bool>(time_zone_name.isBogus()))
+         return {};
+ 
+diff --git a/Libraries/LibUnicode/FullwidthMapping.cpp b/Libraries/LibUnicode/FullwidthMapping.cpp
+index c269ae9a1..84e15da57 100644
+--- a/Libraries/LibUnicode/FullwidthMapping.cpp
++++ b/Libraries/LibUnicode/FullwidthMapping.cpp
+@@ -17,7 +17,19 @@ static void apply_fullwidth_mapping_to(Utf16View const& string, UnicodeTextMappi
+ {
+     UErrorCode status = U_ZERO_ERROR;
+     auto const transliterator = adopt_own_if_nonnull(icu::Transliterator::createInstance("Halfwidth-Fullwidth", UTRANS_FORWARD, status));
+-    verify_icu_success(status);
++    if (icu_failure(status) || !transliterator) {
++        // tetron-ladybird: without ICU data only ASCII gets its full width form.
++        auto* destination = output.allocate_text(output.context, string.length_in_code_units());
++        for (size_t i = 0; i < string.length_in_code_units(); ++i) {
++            auto code_unit = string.code_unit_at(i);
++            if (code_unit == ' ')
++                code_unit = 0x3000;
++            else if (code_unit > ' ' && code_unit < 0x7f)
++                code_unit += 0xfee0;
++            destination[i] = code_unit;
++        }
++        return;
++    }
+ 
+     auto text = icu_string(string);
+     auto segmenter = Segmenter::create(SegmenterGranularity::Grapheme);
+diff --git a/Libraries/LibUnicode/ICU.cpp b/Libraries/LibUnicode/ICU.cpp
+index 6bc1dbbd6..5494086e1 100644
+--- a/Libraries/LibUnicode/ICU.cpp
++++ b/Libraries/LibUnicode/ICU.cpp
+@@ -15,6 +15,7 @@
+ #include <unicode/locdspnm.h>
+ #include <unicode/numsys.h>
+ #include <unicode/tznames.h>
++#include <unicode/ures.h>
+ 
+ namespace Unicode {
+ 
+@@ -44,6 +45,18 @@ static auto& time_zone_cache()
+     return cache;
+ }
+ 
++// tetron-ladybird: whether ICU has no data at all, because the library is missing or damaged.
++bool is_icu_data_missing()
++{
++    static bool const missing = [] {
++        // Not u_init(): that also fails for converter tables, which a whole library can do without.
++        UErrorCode status = U_ZERO_ERROR;
++        ures_close(ures_open(nullptr, "root", &status));
++        return icu_failure(status);
++    }();
++    return missing;
++}
++
+ Optional<LocaleData&> LocaleData::for_locale(StringView locale)
+ {
+     auto locale_data = locale_cache().get(locale);
+@@ -53,6 +66,12 @@ Optional<LocaleData&> LocaleData::for_locale(StringView locale)
+             UErrorCode status = U_ZERO_ERROR;
+ 
+             auto icu_locale = icu::Locale::forLanguageTag(icu_string_piece(locale), status);
++            if (icu_failure(status) && is_icu_data_missing()) {
++                // The options of a locale (en-u-nu-latn) need data, the language alone does not.
++                status = U_ZERO_ERROR;
++                auto language = locale.substring_view(0, locale.find("-u-"sv).value_or(locale.length()));
++                icu_locale = icu::Locale::forLanguageTag(icu_string_piece(language), status);
++            }
+             if (icu_failure(status))
+                 return nullptr;
+ 
+@@ -150,10 +169,14 @@ Optional<Utf16String> LocaleData::canonicalize(StringView locale)
+     // NB: Canonicalize a copy so the cached locale retains its original form.
+     auto canonical_locale = locale_data->locale();
+     canonical_locale.canonicalize(status);
++    if (icu_failure(status) && is_icu_data_missing())
++        return Utf16String::from_utf8(locale);
+     if (icu_failure(status))
+         return {};
+ 
+     auto result = canonical_locale.toLanguageTag<StringBuilder>(status);
++    if (icu_failure(status) && is_icu_data_missing())
++        return Utf16String::from_utf8(locale);
+     if (icu_failure(status))
+         return {};
+ 
+@@ -239,13 +262,16 @@ Optional<icu::DateTimePatternGenerator&> LocaleData::date_time_pattern_generator
+     return *m_date_time_pattern_generator;
+ }
+ 
+-icu::TimeZoneNames& LocaleData::time_zone_names()
++// tetron-ladybird: no names without ICU data. A date then shows its zone by identifier.
++Optional<icu::TimeZoneNames&> LocaleData::time_zone_names()
+ {
+     if (!m_time_zone_names) {
+         UErrorCode status = U_ZERO_ERROR;
+ 
+-        m_time_zone_names = adopt_own(*icu::TimeZoneNames::createInstance(locale(), status));
+-        verify_icu_success(status);
++        auto names = adopt_own_if_nonnull(icu::TimeZoneNames::createInstance(locale(), status));
++        if (icu_failure(status) || !names)
++            return {};
++        m_time_zone_names = move(names);
+     }
+ 
+     return *m_time_zone_names;
+diff --git a/Libraries/LibUnicode/ICU.h b/Libraries/LibUnicode/ICU.h
+index 0979d3fae..4b502ad88 100644
+--- a/Libraries/LibUnicode/ICU.h
++++ b/Libraries/LibUnicode/ICU.h
+@@ -62,7 +62,7 @@ public:
+ 
+     Optional<icu::DateTimePatternGenerator&> date_time_pattern_generator();
+ 
+-    icu::TimeZoneNames& time_zone_names();
++    Optional<icu::TimeZoneNames&> time_zone_names();
+     icu::UnicodeString const& quotation_mark(ULocaleDataDelimiterType);
+ 
+     Optional<DigitalFormat> const& digital_format() { return m_digital_format; }
+@@ -108,6 +108,8 @@ constexpr bool icu_failure(UErrorCode code)
+     return static_cast<bool>(U_FAILURE(code));
+ }
+ 
++bool is_icu_data_missing();
++
+ inline void verify_icu_success(UErrorCode code, SourceLocation location = SourceLocation::current())
+ {
+     if (icu_failure(code)) [[unlikely]] {
+diff --git a/Libraries/LibUnicode/ListFormat.cpp b/Libraries/LibUnicode/ListFormat.cpp
+index 80fdc7959..a05e0f4e0 100644
+--- a/Libraries/LibUnicode/ListFormat.cpp
++++ b/Libraries/LibUnicode/ListFormat.cpp
+@@ -4,6 +4,7 @@
+  * SPDX-License-Identifier: BSD-2-Clause
+  */
+ 
++#include <AK/Utf16StringBuilder.h>
+ #include <AK/NonnullOwnPtr.h>
+ #include <LibUnicode/ICU.h>
+ #include <LibUnicode/ListFormat.h>
+@@ -117,16 +118,40 @@ private:
+     NonnullOwnPtr<icu::ListFormatter> m_formatter;
+ };
+ 
++// tetron-ladybird: lists when ICU can not format them, because its data is missing or damaged: "a, b, c".
++class FallbackListFormat final : public ListFormat {
++public:
++    virtual Utf16String format(ReadonlySpan<Utf16String> list) const override
++    {
++        Utf16StringBuilder builder;
++        for (auto const& part : format_to_parts(list))
++            builder.append(part.value);
++        return builder.to_string();
++    }
++
++    virtual Vector<Partition> format_to_parts(ReadonlySpan<Utf16String> list) const override
++    {
++        Vector<Partition> result;
++        for (auto const& element : list) {
++            if (!result.is_empty())
++                result.empend("literal"_utf16, ", "_utf16);
++            result.empend("element"_utf16, element);
++        }
++        return result;
++    }
++};
++
+ NonnullOwnPtr<ListFormat> ListFormat::create(Utf16View locale, ListFormatType type, Style style)
+ {
+     UErrorCode status = U_ZERO_ERROR;
+ 
+     auto& locale_data = LocaleData::for_locale_or_default(locale);
+ 
+-    auto formatter = adopt_own(*icu::ListFormatter::createInstance(locale_data.locale(), icu_list_format_type(type), icu_list_format_width(style), status));
+-    verify_icu_success(status);
++    auto formatter = adopt_own_if_nonnull(icu::ListFormatter::createInstance(locale_data.locale(), icu_list_format_type(type), icu_list_format_width(style), status));
++    if (icu_failure(status) || !formatter)
++        return adopt_own(*new FallbackListFormat);
+ 
+-    return adopt_own(*new ListFormatImpl(move(formatter)));
++    return adopt_own(*new ListFormatImpl(formatter.release_nonnull()));
+ }
+ 
+ }
+diff --git a/Libraries/LibUnicode/NumberFormat.cpp b/Libraries/LibUnicode/NumberFormat.cpp
+index fdb8a8f4b..205e282a5 100644
+--- a/Libraries/LibUnicode/NumberFormat.cpp
++++ b/Libraries/LibUnicode/NumberFormat.cpp
+@@ -4,6 +4,9 @@
+  * SPDX-License-Identifier: BSD-2-Clause
+  */
+ 
++#include <AK/Utf16StringBuilder.h>
++#include <math.h>
++#include <stdio.h>
+ #include <AK/CharacterTypes.h>
+ #include <AK/QuickSort.h>
+ #include <LibUnicode/ICU.h>
+@@ -175,7 +178,9 @@ static void apply_display_options(icu::number::LocalizedNumberFormatter& formatt
+         auto unit = display_options.unit->to_utf8();
+         formatter = formatter.unit(icu::MeasureUnit::forIdentifier(icu_string_piece(unit.bytes_as_string_view()), status));
+         formatter = formatter.unitWidth(icu_unit_width(*display_options.unit_display));
+-        verify_icu_success(status);
++        // tetron-ladybird: without ICU data no unit is known. FallbackNumberFormat writes its name.
++        if (status != U_MISSING_RESOURCE_ERROR)
++            verify_icu_success(status);
+         break;
+     }
+ 
+@@ -318,6 +323,123 @@ static void flatten_partitions(Vector<PartitionRange>& partitions)
+     quick_sort(partitions);
+ }
+ 
++// tetron-ladybird: numbers when ICU can not format them, because its data is missing or damaged: "1234.5", "12.50 EUR",
++// "5 kilometer", "50%". Plural forms are all "other".
++class FallbackNumberFormat final : public NumberFormat {
++public:
++    FallbackNumberFormat(DisplayOptions const& display_options, RoundingOptions const& rounding_options)
++        : m_is_percent(display_options.style == NumberFormatStyle::Percent)
++        , m_minimum_digits(clamp(rounding_options.min_fraction_digits.value_or(0), 0, 20))
++        , m_maximum_digits(clamp(rounding_options.max_fraction_digits.value_or(3), m_minimum_digits, 20))
++    {
++        if (display_options.style == NumberFormatStyle::Currency) {
++            m_suffix = *display_options.currency;
++            m_suffix_type = "currency"_utf16;
++        } else if (display_options.style == NumberFormatStyle::Unit) {
++            m_suffix = *display_options.unit;
++            m_suffix_type = "unit"_utf16;
++        }
++    }
++
++    virtual Utf16String format(Value const& value) const override { return join(format_to_parts(value)); }
++    virtual Utf16String format_range(Value const& start, Value const& end) const override { return join(format_range_to_parts(start, end)); }
++
++    virtual Vector<Partition> format_to_parts(Value const& value) const override
++    {
++        Vector<Partition> result;
++        append_number(result, value, "shared"sv);
++        append_suffix(result);
++        return result;
++    }
++
++    virtual Vector<Partition> format_range_to_parts(Value const& start, Value const& end) const override
++    {
++        Vector<Partition> result;
++        append_number(result, start, "startRange"sv);
++        result.append({ "literal"_utf16, " - "_utf16, "shared"_utf16 });
++        append_number(result, end, "endRange"sv);
++        append_suffix(result);
++        return result;
++    }
++
++    virtual void create_plural_rules(PluralForm) override { }
++    virtual PluralCategory select_plural(Value const&) const override { return PluralCategory::Other; }
++    virtual PluralCategory select_plural_range(Value const&, Value const&) const override { return PluralCategory::Other; }
++    virtual Vector<PluralCategory> available_plural_categories() const override { return { PluralCategory::Other }; }
++
++private:
++    static Utf16String join(Vector<Partition> const& parts)
++    {
++        Utf16StringBuilder builder;
++        for (auto const& part : parts)
++            builder.append(part.value);
++        return builder.to_string();
++    }
++
++    void append_number(Vector<Partition>& parts, Value const& value, StringView source) const
++    {
++        auto append = [&](StringView type, StringView text) {
++            parts.append({ Utf16String::from_utf8(type), Utf16String::from_utf8(text), Utf16String::from_utf8(source) });
++        };
++
++        // Exact decimal text (a BigInt, or a number the page gave as text) stays as it is.
++        if (auto const* text = value.get_pointer<Utf16String>(); text && !m_is_percent) {
++            append("integer"sv, MUST(text->utf16_view().to_utf8()));
++            return;
++        }
++
++        auto number = value.visit(
++            [](double number) { return number; },
++            [](Utf16String const& text) {
++                auto utf8 = MUST(text.utf16_view().to_utf8());
++                return utf8.bytes_as_string_view().to_number<double>().value_or(0);
++            });
++        if (isnan(number)) {
++            append("nan"sv, "NaN"sv);
++            return;
++        }
++        if (m_is_percent)
++            number *= 100;
++        if (number < 0)
++            append("minusSign"sv, "-"sv);
++        number = fabs(number);
++        if (isinf(number)) {
++            append("infinity"sv, "\u221e"sv);
++        } else {
++            char buffer[400];
++            auto length = snprintf(buffer, sizeof(buffer), "%.*f", m_maximum_digits, number);
++            StringView text { buffer, static_cast<size_t>(length) };
++            auto point = text.find('.');
++            append("integer"sv, text.substring_view(0, point.value_or(text.length())));
++            if (point.has_value()) {
++                auto fraction = text.substring_view(*point + 1);
++                while (fraction.length() > static_cast<size_t>(m_minimum_digits) && fraction.ends_with('0'))
++                    fraction = fraction.substring_view(0, fraction.length() - 1);
++                if (!fraction.is_empty()) {
++                    append("decimal"sv, "."sv);
++                    append("fraction"sv, fraction);
++                }
++            }
++        }
++        if (m_is_percent)
++            append("percentSign"sv, "%"sv);
++    }
++
++    void append_suffix(Vector<Partition>& parts) const
++    {
++        if (m_suffix.is_empty())
++            return;
++        parts.append({ "literal"_utf16, " "_utf16, "shared"_utf16 });
++        parts.append({ m_suffix_type, m_suffix, "shared"_utf16 });
++    }
++
++    Utf16String m_suffix;
++    Utf16String m_suffix_type;
++    bool m_is_percent { false };
++    int m_minimum_digits { 0 };
++    int m_maximum_digits { 3 };
++};
++
+ class NumberFormatImpl : public NumberFormat {
+ public:
+     NumberFormatImpl(icu::Locale const& locale, icu::number::LocalizedNumberFormatter formatter, bool is_unit)
+@@ -382,7 +504,7 @@ public:
+         UErrorCode status = U_ZERO_ERROR;
+         VERIFY(!m_plural_rules);
+ 
+-        m_plural_rules = adopt_own(*icu::PluralRules::forLocale(m_locale, icu_plural_type(plural_form), status));
++        m_plural_rules = adopt_own_if_nonnull(icu::PluralRules::forLocale(m_locale, icu_plural_type(plural_form), status));
+         verify_icu_success(status);
+     }
+ 
+@@ -612,6 +734,10 @@ NonnullOwnPtr<NumberFormat> NumberFormat::create(
+     apply_display_options(formatter, display_options);
+     apply_rounding_options(formatter, rounding_options);
+ 
++    // A formatter says only when it is used that it has no data.
++    if (is_icu_data_missing())
++        return adopt_own(*new FallbackNumberFormat(display_options, rounding_options));
++
+     bool is_unit = display_options.style == NumberFormatStyle::Unit;
+     return adopt_own(*new NumberFormatImpl(locale_data.locale(), move(formatter), is_unit));
+ }
+diff --git a/Libraries/LibUnicode/RelativeTimeFormat.cpp b/Libraries/LibUnicode/RelativeTimeFormat.cpp
+index 062780ca6..d48960eb9 100644
+--- a/Libraries/LibUnicode/RelativeTimeFormat.cpp
++++ b/Libraries/LibUnicode/RelativeTimeFormat.cpp
+@@ -4,6 +4,9 @@
+  * SPDX-License-Identifier: BSD-2-Clause
+  */
+ 
++#include <AK/Utf16StringBuilder.h>
++#include <math.h>
++#include <stdio.h>
+ #include <LibUnicode/ICU.h>
+ #include <LibUnicode/Locale.h>
+ #include <LibUnicode/NumberFormat.h>
+@@ -193,8 +196,35 @@ private:
+     NonnullOwnPtr<icu::RelativeDateTimeFormatter> m_formatter;
+ };
+ 
++// tetron-ladybird: relative times when ICU has no data: "in 3 day", "3 day ago".
++class FallbackRelativeTimeFormat final : public RelativeTimeFormat {
++public:
++    virtual Utf16String format(double time, TimeUnit unit, NumericDisplay numeric_display) const override
++    {
++        Utf16StringBuilder builder;
++        for (auto const& part : format_to_parts(time, unit, numeric_display))
++            builder.append(part.value);
++        return builder.to_string();
++    }
++
++    virtual Vector<Partition> format_to_parts(double time, TimeUnit unit, NumericDisplay) const override
++    {
++        auto is_past = signbit(time);
++        auto unit_name = time_unit_to_string(unit);
++        Vector<Partition> result;
++        if (!is_past)
++            result.append({ "literal"_utf16, "in "_utf16, {} });
++        result.append({ "integer"_utf16, Utf16String::formatted("{}", fabs(time)), unit_name });
++        result.append({ "literal"_utf16, Utf16String::formatted(" {}{}", unit_name, is_past ? " ago"sv : ""sv), {} });
++        return result;
++    }
++};
++
+ NonnullOwnPtr<RelativeTimeFormat> RelativeTimeFormat::create(Utf16View locale, Style style)
+ {
++    if (is_icu_data_missing())
++        return make<FallbackRelativeTimeFormat>();
++
+     UErrorCode status = U_ZERO_ERROR;
+ 
+     auto& locale_data = LocaleData::for_locale_or_default(locale);
+diff --git a/Libraries/LibUnicode/Segmenter.cpp b/Libraries/LibUnicode/Segmenter.cpp
+index 2553adbd6..9a5dd6a38 100644
+--- a/Libraries/LibUnicode/Segmenter.cpp
++++ b/Libraries/LibUnicode/Segmenter.cpp
+@@ -646,6 +646,181 @@ private:
+     Variant<Empty, String, icu::UnicodeString> m_segmented_text;
+ };
+ 
++// tetron-ladybird: the segmenter for when ICU can not make one, because its data is missing or damaged. It knows only
++// simple rules, so that a page still shows: words end at spaces and punctuation, lines break after spaces and between
++// East Asian characters, sentences end at a full stop, exclamation or question mark before a space.
++class FallbackSegmenter final : public Segmenter {
++public:
++    explicit FallbackSegmenter(SegmenterGranularity segmenter_granularity)
++        : Segmenter(segmenter_granularity)
++    {
++    }
++
++    virtual NonnullOwnPtr<Segmenter> clone() const override
++    {
++        return make<FallbackSegmenter>(m_segmenter_granularity);
++    }
++
++    // Boundaries are byte offsets in a String, and code unit offsets in a Utf16View, as in SegmenterImpl.
++    virtual void set_segmented_text(String text) override
++    {
++        begin();
++        auto view = text.code_points();
++        for (auto it = view.begin(); it != view.end(); ++it)
++            add(view.byte_offset_of(it), *it);
++        end(text.byte_count());
++    }
++
++    virtual void set_segmented_text(Utf16View const& text) override
++    {
++        begin();
++        for (size_t i = 0; i < text.length_in_code_units();) {
++            auto code_point = text.code_point_at(i);
++            add(i, code_point);
++            i += code_point > 0xffff ? 2 : 1;
++        }
++        end(text.length_in_code_units());
++    }
++
++    virtual size_t current_boundary() override { return m_boundaries[m_current].offset; }
++
++    virtual Optional<size_t> previous_boundary(size_t index, Inclusive inclusive) override
++    {
++        for (size_t i = m_boundaries.size(); i-- > 0;) {
++            auto offset = m_boundaries[i].offset;
++            if (offset < index || (offset == index && inclusive == Inclusive::Yes)) {
++                m_current = i;
++                return offset;
++            }
++        }
++        return {};
++    }
++
++    virtual Optional<size_t> next_boundary(size_t index, Inclusive inclusive) override
++    {
++        size_t first = 0;
++        for (size_t end = m_boundaries.size(); first < end;) {
++            auto middle = first + (end - first) / 2;
++            if (m_boundaries[middle].offset < index)
++                first = middle + 1;
++            else
++                end = middle;
++        }
++        if (first < m_boundaries.size() && m_boundaries[first].offset == index && inclusive == Inclusive::No)
++            ++first;
++        if (first >= m_boundaries.size())
++            return {};
++        m_current = first;
++        return m_boundaries[first].offset;
++    }
++
++    virtual void for_each_boundary(String text, SegmentationCallback callback) override
++    {
++        if (text.is_empty())
++            return;
++        set_segmented_text(move(text));
++        for_each_boundary(callback);
++    }
++
++    virtual void for_each_boundary(Utf16View const& text, SegmentationCallback callback) override
++    {
++        if (text.is_empty())
++            return;
++        set_segmented_text(text);
++        for_each_boundary(callback);
++    }
++
++    virtual bool is_current_boundary_word_like() const override { return m_boundaries[m_current].after_word; }
++
++private:
++    struct Boundary {
++        size_t offset { 0 };
++        bool after_word { false };
++    };
++
++    static bool is_space(u32 code_point) { return is_ascii_space(code_point) || code_point_has_separator_general_category(code_point); }
++
++    static bool is_word(u32 code_point)
++    {
++        return !is_space(code_point) && !is_ascii_control(code_point)
++            && !code_point_has_punctuation_general_category(code_point) && !code_point_has_symbol_general_category(code_point);
++    }
++
++    // Ideographs, kana and Hangul: written without spaces, or breakable anywhere.
++    static bool is_east_asian(u32 code_point)
++    {
++        return (code_point >= 0x2e80 && code_point <= 0x9fff) || (code_point >= 0xac00 && code_point <= 0xd7a3)
++            || (code_point >= 0xf900 && code_point <= 0xfaff) || (code_point >= 0x20000 && code_point <= 0x3ffff);
++    }
++
++    void begin()
++    {
++        m_boundaries.clear_with_capacity();
++        m_boundaries.append({});
++        m_current = 0;
++        m_previous = {};
++        m_sentence_ended = false;
++    }
++
++    void add(size_t offset, u32 code_point)
++    {
++        if (m_previous.has_value() && is_break(*m_previous, code_point))
++            m_boundaries.append({ offset, is_word(*m_previous) });
++        if (code_point == '.' || code_point == '!' || code_point == '?')
++            m_sentence_ended = true;
++        else if (!is_space(code_point))
++            m_sentence_ended = false;
++        m_previous = code_point;
++    }
++
++    void end(size_t length)
++    {
++        if (length > 0)
++            m_boundaries.append({ length, m_previous.has_value() && is_word(*m_previous) });
++    }
++
++    bool is_break(u32 before, u32 after) const
++    {
++        // Accents and joiners belong to the character before them.
++        if ((before == '\r' && after == '\n') || code_point_extends_grapheme_cluster(after))
++            return false;
++        switch (m_segmenter_granularity) {
++        case SegmenterGranularity::Grapheme:
++            return true;
++        case SegmenterGranularity::Word:
++            return !is_word(before) || !is_word(after) || is_east_asian(before) || is_east_asian(after);
++        case SegmenterGranularity::Line:
++            // A no-break space is a separator too, but not a place to break.
++            if (before == 0xa0 || after == 0xa0)
++                return false;
++            return before == '\n' || (is_space(before) && !is_space(after))
++                || (is_word(after) && (is_east_asian(before) || (is_east_asian(after) && is_word(before))));
++        case SegmenterGranularity::Sentence:
++            return before == '\n' || (m_sentence_ended && is_space(before) && !is_space(after));
++        }
++        VERIFY_NOT_REACHED();
++    }
++
++    void for_each_boundary(SegmentationCallback& callback)
++    {
++        for (size_t i = 0; i < m_boundaries.size(); ++i) {
++            m_current = i;
++            if (callback(m_boundaries[i].offset) == IterationDecision::Break)
++                return;
++        }
++    }
++
++    Vector<Boundary> m_boundaries { Boundary {} };
++    size_t m_current { 0 };
++    Optional<u32> m_previous;
++    bool m_sentence_ended { false };
++};
++
++NonnullOwnPtr<Segmenter> Segmenter::create_fallback(SegmenterGranularity segmenter_granularity)
++{
++    return make<FallbackSegmenter>(segmenter_granularity);
++}
++
+ NonnullOwnPtr<Segmenter> Segmenter::create(SegmenterGranularity segmenter_granularity)
+ {
+     return Segmenter::create(default_locale(), segmenter_granularity);
+@@ -671,7 +846,10 @@ NonnullOwnPtr<Segmenter> Segmenter::create(Utf16View locale, SegmenterGranularit
+         VERIFY_NOT_REACHED();
+     }());
+ 
+-    verify_icu_success(status);
++    if (icu_failure(status) || !segmenter) {
++        dbgln("ICU error: {}: text is segmented with simple rules", u_errorName(status));
++        return create_fallback(segmenter_granularity);
++    }
+ 
+     return make<SegmenterImpl>(segmenter.release_nonnull(), segmenter_granularity);
+ }
+diff --git a/Libraries/LibUnicode/Segmenter.h b/Libraries/LibUnicode/Segmenter.h
+index 68254e364..c41c287f0 100644
+--- a/Libraries/LibUnicode/Segmenter.h
++++ b/Libraries/LibUnicode/Segmenter.h
+@@ -29,6 +29,8 @@ public:
+ 
+     static NonnullOwnPtr<Segmenter> create(SegmenterGranularity segmenter_granularity);
+     static NonnullOwnPtr<Segmenter> create(Utf16View locale, SegmenterGranularity segmenter_granularity);
++    // The segmenter create() gives when ICU has none (its data is missing or damaged).
++    static NonnullOwnPtr<Segmenter> create_fallback(SegmenterGranularity segmenter_granularity);
+     static NonnullOwnPtr<Segmenter> create_for_ascii_grapheme(size_t length);
+     static OwnPtr<Segmenter> try_create_for_ascii_line(Utf16View const&);
+     virtual ~Segmenter() = default;
+diff --git a/Libraries/LibUnicode/UnicodeKeywords.cpp b/Libraries/LibUnicode/UnicodeKeywords.cpp
+index 277ec0afb..b000f96f8 100644
+--- a/Libraries/LibUnicode/UnicodeKeywords.cpp
++++ b/Libraries/LibUnicode/UnicodeKeywords.cpp
+@@ -19,7 +19,7 @@
+ 
+ namespace Unicode {
+ 
+-Vector<Utf16String> available_keyword_values(Utf16View locale, Utf16View key)
++static Vector<Utf16String> icu_available_keyword_values(Utf16View locale, Utf16View key)
+ {
+     if (key == "ca"sv)
+         return available_calendars(locale);
+@@ -36,6 +36,21 @@ Vector<Utf16String> available_keyword_values(Utf16View locale, Utf16View key)
+     TODO();
+ }
+ 
++// tetron-ladybird: the caller takes the first value for the default, but without ICU data there is none.
++Vector<Utf16String> available_keyword_values(Utf16View locale, Utf16View key)
++{
++    auto values = icu_available_keyword_values(locale, key);
++    if (values.is_empty()) {
++        if (key == "ca"sv)
++            values.append("gregory"_utf16);
++        else if (key == "nu"sv)
++            values.append("latn"_utf16);
++        else
++            values.append("default"_utf16);
++    }
++    return values;
++}
++
+ static bool is_available_calendar(char const* value, size_t value_length)
+ {
+     // "islamic" and "islamic-rgsa" are deprecated calendar types that DateTimeFormat resolves to other calendars,
+diff --git a/Libraries/LibUnicode/Utf16String.cpp b/Libraries/LibUnicode/Utf16String.cpp
+index 9755e1243..93380c847 100644
+--- a/Libraries/LibUnicode/Utf16String.cpp
++++ b/Libraries/LibUnicode/Utf16String.cpp
+@@ -76,7 +76,9 @@ Utf16String Utf16String::to_fullwidth() const
+     UErrorCode status = U_ZERO_ERROR;
+ 
+     auto const transliterator = adopt_own_if_nonnull(icu::Transliterator::createInstance("Halfwidth-Fullwidth", UTRANS_FORWARD, status));
+-    Unicode::verify_icu_success(status);
++    // tetron-ladybird: the text as it is, without ICU data.
++    if (Unicode::icu_failure(status) || !transliterator)
++        return *this;
+ 
+     auto icu_string = Unicode::icu_string(*this);
+     transliterator->transliterate(icu_string);
+diff --git a/Tests/LibUnicode/TestSegmenter.cpp b/Tests/LibUnicode/TestSegmenter.cpp
+index af2b9204e..ff3cebc93 100644
+--- a/Tests/LibUnicode/TestSegmenter.cpp
++++ b/Tests/LibUnicode/TestSegmenter.cpp
+@@ -461,3 +461,46 @@ TEST_CASE(text_longer_than_icu_supports)
+     auto segmenter = Unicode::Segmenter::create(Unicode::SegmenterGranularity::Grapheme);
+     EXPECT_DEATH("Segmenting text that is too long for ICU", segmenter->set_segmented_text(text));
+ }
++
++static Vector<size_t> fallback_boundaries(Unicode::SegmenterGranularity granularity, Utf16View text)
++{
++    Vector<size_t> boundaries;
++    Unicode::Segmenter::create_fallback(granularity)->for_each_boundary(text, [&](auto boundary) {
++        boundaries.append(boundary);
++        return IterationDecision::Continue;
++    });
++    return boundaries;
++}
++
++// tetron-ladybird: what create() gives when ICU has no data.
++TEST_CASE(fallback_segmenter)
++{
++    using enum Unicode::SegmenterGranularity;
++
++    // An accent stays with its letter, and a surrogate pair is one character.
++    EXPECT_EQ(fallback_boundaries(Grapheme, u"ae\u0301\U0001F600b"sv), (Vector<size_t> { 0, 1, 3, 5, 6 }));
++    EXPECT_EQ(fallback_boundaries(Word, u"Hi you, \u4e2d\u6587"sv), (Vector<size_t> { 0, 2, 3, 6, 7, 8, 9, 10 }));
++    EXPECT_EQ(fallback_boundaries(Line, u"one  two\u00a0x \u4e2d\u6587"sv), (Vector<size_t> { 0, 5, 11, 12, 13 }));
++    EXPECT_EQ(fallback_boundaries(Sentence, u"One 1.5. Two? Three"sv), (Vector<size_t> { 0, 9, 14, 19 }));
++
++    auto segmenter = Unicode::Segmenter::create_fallback(Word);
++    segmenter->set_segmented_text(u"foo bar"sv);
++    EXPECT_EQ(segmenter->previous_boundary(5), 4u);
++    EXPECT_EQ(segmenter->next_boundary(0), 3u);
++    EXPECT(segmenter->is_current_boundary_word_like());
++    EXPECT_EQ(segmenter->next_boundary(3), 4u);
++    EXPECT(!segmenter->is_current_boundary_word_like());
++    EXPECT_EQ(segmenter->next_boundary(3, Unicode::Segmenter::Inclusive::Yes), 3u);
++    EXPECT(!segmenter->previous_boundary(0).has_value());
++    EXPECT(!segmenter->next_boundary(7).has_value());
++    EXPECT_EQ(segmenter->previous_boundary(100), 7u);
++
++    // In a String the boundaries are byte offsets.
++    segmenter->set_segmented_text("\u00fc x"_string);
++    EXPECT_EQ(segmenter->next_boundary(0), 2u);
++
++    // No text at all.
++    segmenter->set_segmented_text(Utf16View {});
++    EXPECT_EQ(segmenter->next_boundary(0, Unicode::Segmenter::Inclusive::Yes), 0u);
++    EXPECT(!segmenter->next_boundary(0).has_value());
++}
