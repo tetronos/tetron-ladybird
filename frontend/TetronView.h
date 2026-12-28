@@ -55,7 +55,7 @@ private:
     void apply_image_view();
     bool take_image_view(WebView::DebuggerValue const&);
     void apply_viewport();
-    double page_zoom() const;
+    double page_zoom(double ratio) const;
     void take_page_screenshot();
     void show_dialog(u32 kind, ByteString const& message, char const* default_text);
     // Camera, microphone and notification prompts (TETRON_DIALOG_PERMISSION).

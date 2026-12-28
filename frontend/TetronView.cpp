@@ -527,7 +527,7 @@ void TetronView::take_page_screenshot()
     m_screenshot_pending = true;
     double ratio = 1.0;
     auto size = ui_viewport(m_ui, ratio);
-    ratio *= page_zoom();
+    ratio *= page_zoom(ratio);
     m_device_pixel_ratio = 1.0;
     reset_viewport_size({ max(1, static_cast<int>(size.width().value() / ratio)), max(1, static_cast<int>(size.height().value() / ratio)) });
     auto done = [weak_this = make_weak_ptr<TetronView>()] {
@@ -1969,15 +1969,23 @@ void TetronView::apply_viewport()
     mark_moving();
     double ratio = 1.0;
     auto size = ui_viewport(m_ui, ratio);
-    m_device_pixel_ratio = ratio * page_zoom();
+    m_device_pixel_ratio = ratio * page_zoom(ratio);
     reset_viewport_size(size);
 }
 
 // An image has a zoom of its own (image_script), where 100% is one image pixel
 // for one terminal pixel: the zoom of the pages in the tab is not for it.
-double TetronView::page_zoom() const
+//
+// The zoom used is the nearest one to the percentage where a row of the
+// terminal is a whole number of CSS pixels (`ratio` is the one without zoom).
+// The engine gives the places of text in whole CSS pixels: with rows of 12.8 of
+// them, lines one row apart came out in the same row, or with a row between.
+double TetronView::page_zoom(double ratio) const
 {
-    return m_shows_image ? 1.0 : m_zoom_percent / 100.0;
+    if (m_shows_image || m_zoom_percent == 100)
+        return 1.0;
+    double row = cell_pixels().height / ratio;
+    return row / max(1.0, round(row * 100.0 / m_zoom_percent));
 }
 
 static KeyModifier modifiers(u32 bits)
