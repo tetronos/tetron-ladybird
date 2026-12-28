@@ -336,6 +336,8 @@ enum tetron_dialog_kind {
     TETRON_DIALOG_SHARE = 7,
     TETRON_DIALOG_SHARE_TETRON_WM = 8,
     TETRON_DIALOG_SHARE_SCREEN = 9,
+    /* Not from the page: its process ended. a = 1 loads the page again. */
+    TETRON_DIALOG_CRASHED = 10,
 };
 
 enum tetron_permission_answer {

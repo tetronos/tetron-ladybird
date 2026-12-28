@@ -101,6 +101,12 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
         tetron_ui_notice(m_ui, text.characters());
         callback(true);
     };
+    on_crash_overlay_state_change = [this](bool crashed) {
+        if (crashed)
+            offer_reload_after_crash();
+        else if (exchange(m_offers_reload, false))
+            tetron_ui_dialog(m_ui, m_id, TETRON_DIALOG_NONE, "", "");
+    };
     on_title_change = [this](Utf16String const& title) {
         m_title = title.to_utf8().to_byte_string();
         send_page_state();
@@ -272,6 +278,20 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
 
 // A dialog of the page. The UI shows it in place of a permission prompt, which
 // waits in m_permission_prompts and comes up again after the answer.
+// The page's process ended (a crash, or too much memory): without this the tab
+// was blank and said nothing. It takes the place of a dialog the page had open.
+void TetronView::offer_reload_after_crash()
+{
+    m_dialog = {};
+    m_waiting_keys.clear();
+    m_loading = false;
+    m_offers_reload = true;
+    auto message = ByteString::formatted("{}:\n{}\n\nReload it? (Later: Ctrl+R)",
+        crash_overlay_is_for_memory_limit() ? "This page was stopped, it used too much memory"sv : "This page crashed"sv, crash_overlay_failed_url());
+    tetron_ui_dialog(m_ui, m_id, TETRON_DIALOG_CRASHED, message.characters(), "");
+    send_page_state();
+}
+
 void TetronView::show_dialog(u32 kind, ByteString const& message, char const* default_text)
 {
     m_dialog = kind;
@@ -2171,6 +2191,11 @@ void TetronView::handle_message(tetron_msg const& msg)
         }
         if (msg.b == TETRON_DIALOG_PERMISSION) {
             answer_permission(msg.a, StringView { msg.text ? msg.text : "", msg.text ? strlen(msg.text) : 0 });
+            break;
+        }
+        if (exchange(m_offers_reload, false)) {
+            if (msg.a != 0)
+                reload();
             break;
         }
         // Only the dialog the page is waiting for is answered.
