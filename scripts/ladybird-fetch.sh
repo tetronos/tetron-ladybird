@@ -12,12 +12,23 @@ dir=$root/ladybird
 # Our changes to the engine (engine-patches/) come off before a checkout and go
 # back on after it. A patch that no longer applies stops the build. They come off
 # in reverse order, because a later one can change the lines of an earlier one.
-for p in $(cd "$root" && ls -r engine-patches/*.patch); do
-    p=$root/$p
-    if [ -d "$dir/.git" ] && git -C "$dir" apply -R --check "$p" 2>/dev/null; then
-        git -C "$dir" apply -R "$p"
-    fi
-done
+# A patch can have changed since it was applied, or be gone, so a copy of each
+# applied one is kept in the clone (.git/tetron-patches) and that one comes off.
+# The current file is the second try: for a clone from before these copies, or a
+# patch written again from changes made in the clone.
+applied=$dir/.git/tetron-patches
+if [ -d "$dir/.git" ]; then
+    mkdir -p "$applied"
+    for name in $( { ls "$applied"; ls "$root/engine-patches"; } | grep '\.patch$' | sort -ru); do
+        for p in "$applied/$name" "$root/engine-patches/$name"; do
+            if [ -f "$p" ] && git -C "$dir" apply -R --check "$p" 2>/dev/null; then
+                git -C "$dir" apply -R "$p"
+                break
+            fi
+        done
+        rm -f "$applied/$name"
+    done
+fi
 if [ ! -d "$dir/.git" ]; then
     git -c advice.detachedHead=false clone -q --depth 1 --branch "$tag" https://github.com/LadybirdBrowser/ladybird.git "$dir"
 else
@@ -29,7 +40,9 @@ else
     fi
     git -C "$dir" checkout -q "$tag"
 fi
+mkdir -p "$applied"
 for p in "$root"/engine-patches/*.patch; do
     git -C "$dir" apply "$p"
+    cp "$p" "$applied/"
 done
 echo "ladybird at $tag ($(git -C "$dir" rev-parse --short HEAD))"
