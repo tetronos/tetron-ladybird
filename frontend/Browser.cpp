@@ -98,7 +98,9 @@ void Browser::handle_message(tetron_msg const& msg)
         Optional<URL::URL> url;
         if (msg.text && *msg.text)
             url = WebView::sanitize_url(StringView { msg.text, strlen(msg.text) }, WebView::Application::settings().search_engine_settings().engine);
-        create_tab(url, msg.a == 0);
+        auto& view = create_tab(url, msg.a != 1);
+        if (msg.a == 2)
+            view.show_image_full_size();
         return;
     }
     case TETRON_MSG_CLOSE_TAB:

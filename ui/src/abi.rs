@@ -70,6 +70,8 @@ enum Event {
     Text(u32, Vec<TextChar>),
     Media(u32, Vec<crate::images::MediaRect>),
     PageState { tab: u32, url: String, title: String, loading: bool, back: bool, forward: bool },
+    /// The tab shows one image, or a page.
+    ImagePage(u32, bool),
     /// What a tab captures right now: tab, camera, microphone, desktop.
     Capture(u32, bool, bool, bool),
     /// The shared desktop: tab, whether the text is a line of it or its end.
@@ -333,11 +335,15 @@ pub extern "C" fn tetron_ui_start(terminal_fd: c_int, wake_fd: c_int, argc: c_in
         (None, Some(Graphics::Cells)) => Graphics::Cells,
         _ => if available { Graphics::Kitty } else { Graphics::Cells },
     };
-    let max_scale = env("TETRON_LADYBIRD_MAX_SCALE").and_then(|v| v.parse().ok()).unwrap_or(4);
+    let max_scale: Option<u32> = env("TETRON_LADYBIRD_MAX_SCALE").and_then(|v| v.parse().ok());
     log::warning!("graphics: {graphics:?}, cell {:?} px", term.size().cell_px());
 
     let mut app = App::new(term.size(), &url);
-    app.set_graphics(graphics, max_scale, available || graphics == Graphics::Kitty);
+    app.set_graphics(graphics, max_scale.unwrap_or(4), available || graphics == Graphics::Kitty);
+    // A cap the user chose is for images too.
+    if let Some(max_scale) = max_scale {
+        app.set_image_max_scale(max_scale);
+    }
     app.set_images_choice_path(crate::term::images_choice_path());
     let bookmarks_path = profile.bookmarks_path().filter(|_| profile.saves_bookmarks());
     app.set_bookmarks(load_bookmarks(&profile), bookmarks_path, start_page);
@@ -427,6 +433,7 @@ pub extern "C" fn tetron_ui_start(terminal_fd: c_int, wake_fd: c_int, argc: c_in
                     Event::Text(tab, text) => app.set_text(tab, text),
                     Event::Media(tab, media) => app.set_media(tab, media),
                     Event::PageState { tab, url, title, loading, back, forward } => app.set_page_state(tab, url, title, loading, back, forward),
+                    Event::ImagePage(tab, image) => app.set_image_page(tab, image),
                     Event::Capture(tab, camera, microphone, screen) => app.set_capture(tab, camera, microphone, screen),
                     Event::Screen(tab, data, text) => app.screen_stream(tab, data, text),
                     Event::TabOpened(tab, active) => app.tab_opened(tab, active),
@@ -466,6 +473,7 @@ pub extern "C" fn tetron_ui_start(terminal_fd: c_int, wake_fd: c_int, argc: c_in
                 size = new_size;
                 app.resize(size);
             }
+            app.sync_scale();
             // Before the messages go out: the engine reads these on a resize
             // message, which also comes from the images/cells switch.
             *ui_shared.viewport.lock().unwrap() = app.viewport();
@@ -644,6 +652,12 @@ pub extern "C" fn tetron_ui_page_state(ptr: *mut TetronUi, tab: u32, url: *const
         ui,
         Event::PageState { tab, url: str_arg(url).unwrap_or_default(), title: str_arg(title).unwrap_or_default(), loading, back, forward },
     );
+}
+
+#[no_mangle]
+pub extern "C" fn tetron_ui_image_page(ptr: *mut TetronUi, tab: u32, image: bool) {
+    let Some(ui) = ui(ptr) else { return };
+    send(ui, Event::ImagePage(tab, image));
 }
 
 #[no_mangle]
