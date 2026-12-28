@@ -1719,7 +1719,11 @@ impl App {
         let l = dialog::layout(d.kind, &d.message, self.size.cols, PAGE_TOP, self.page_rows());
         let inner = l.width.saturating_sub(2);
         let title = format!(" {} ", dialog::host(&self.page().url));
-        let title = if title.trim().is_empty() { " The page says ".to_owned() } else { title };
+        let title = match d.kind {
+            dialog::CRASHED => " tetron-ladybird ".to_owned(),
+            _ if title.trim().is_empty() => " The page says ".to_owned(),
+            _ => title,
+        };
         let top: String = format!("┌─{title}").chars().chain(std::iter::repeat('─')).take(l.width as usize - 1).chain(['┐']).collect();
         screen.draw_text(cells, l.col, l.row, &top, DIALOG_BORDER, DIALOG_BG, l.width);
         for r in l.row + 1..l.row + l.height - 1 {

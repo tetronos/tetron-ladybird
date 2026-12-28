@@ -57,6 +57,7 @@ private:
     void apply_viewport();
     double page_zoom(double ratio) const;
     void take_page_screenshot();
+    void offer_reload_after_crash();
     void show_dialog(u32 kind, ByteString const& message, char const* default_text);
     // Camera, microphone and notification prompts (TETRON_DIALOG_PERMISSION).
     void request_permission(WebView::PermissionPromptRequest const&, WebView::PermissionPromptCallback);
@@ -116,6 +117,8 @@ private:
     bool m_snapshot_in_flight { false };
     bool m_snapshot_wanted { false };
     bool m_loading { false };
+    // The dialog on screen is ours, not the page's: its page process ended.
+    bool m_offers_reload { false };
     bool m_image_full_size { false };
     bool m_shows_image { false };
     // Page zoom in percent (TETRON_MSG_ZOOM).

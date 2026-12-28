@@ -18,6 +18,8 @@ pub const NONE: u32 = 6;
 pub const SHARE: u32 = 7;
 pub const SHARE_TETRON_WM: u32 = 8;
 pub const SHARE_SCREEN: u32 = 9;
+/// Not from the page: its process ended, OK loads it again.
+pub const CRASHED: u32 = 10;
 /// Its buttons and answers (tetron_screen_source): asked each time, so there is
 /// no "always".
 pub const SHARE_ANSWERS: [(&str, i32); 3] = [(" Not now ", 0), (" Whole screen ", 2), (" tetron-wm only ", 1)];
