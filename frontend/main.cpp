@@ -21,6 +21,7 @@
 #include <LibFileSystem/FileSystem.h>
 #include <LibGfx/SystemTheme.h>
 #include <LibMain/Main.h>
+#include <LibUnicode/TimeZone.h>
 #include <LibWebView/Profile.h>
 #include <LibWebView/Settings.h>
 #include <LibWebView/URL.h>
@@ -249,6 +250,14 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
     auto theme = TRY(Gfx::load_system_theme(theme_path.string()));
     Tetron::Browser browser(move(theme), ui);
     app->set_browser(&browser);
+
+    // ICU without its data (a damaged or incomplete installation): pages still
+    // show, but dates are in UTC and lines break by simple rules. Said once
+    // here, since no page tells why.
+    if (!Unicode::time_zone_offset(u"Europe/London"sv, UnixDateTime::now(), Unicode::TimeZoneTime::UTC).has_value()) {
+        warnln("The language and time zone data (libicudata) is missing or damaged: reinstall tetron-ladybird");
+        tetron_ui_notice(ui, "Damaged installation (libicudata): please reinstall. Times are in UTC.");
+    }
 
     // UI messages: drain the pipe, then every queued message.
     auto notifier = Core::Notifier::construct(wake[0].fd(), Core::Notifier::Type::Read);
