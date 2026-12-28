@@ -45,7 +45,7 @@ enum tetron_msg_kind {
     TETRON_MSG_PASTE = 11,     /* text, tab */
     TETRON_MSG_RESIZE = 12,    /* the viewport changed: read it with tetron_ui_viewport() */
     TETRON_MSG_ZOOM = 13,      /* a = zoom in percent, tab */
-    TETRON_MSG_NEW_TAB = 14,   /* text = URL or search words, or NULL for a blank tab; a = 1 to open in the background */
+    TETRON_MSG_NEW_TAB = 14,   /* text = URL or search words, or NULL for a blank tab; a = 1 to open in the background, 2 for an image at its full size */
     TETRON_MSG_CLOSE_TAB = 15, /* tab */
     TETRON_MSG_ACTIVATE_TAB = 16, /* tab */
     TETRON_MSG_DOWNLOAD = 17,  /* text = URL to save to the downloads directory, tab */
@@ -149,6 +149,10 @@ void tetron_ui_stop(tetron_ui*);
 
 /* Next message for the engine into *out. 1 if there was one, 0 if none. */
 int tetron_ui_poll(tetron_ui*, tetron_msg* out);
+
+/* The tab shows one image (its own address), or a page. An image is painted at
+ * the terminal's resolution: a RESIZE message follows when that changes. */
+void tetron_ui_image_page(tetron_ui*, uint32_t tab, bool image);
 
 /* The page size in device pixels and the device pixel ratio to lay it out with. */
 void tetron_ui_viewport(tetron_ui*, uint32_t* width, uint32_t* height, double* device_pixel_ratio);

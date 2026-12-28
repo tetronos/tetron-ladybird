@@ -117,6 +117,7 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
         apply_cell_fonts();
         apply_placeholder_names();
         apply_mark_styles();
+        apply_image_view();
     };
     on_load_finish = [this](URL::URL const& url) {
         if (url.serialize().starts_with_bytes("about:settings"sv)) {
@@ -130,6 +131,7 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
         apply_cell_fonts();
         apply_placeholder_names();
         apply_mark_styles();
+        apply_image_view();
         send_page_state();
         schedule_text_request();
     };
@@ -150,7 +152,7 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
         deliver_when_ready();
     };
     on_received_js_console_result = [this](WebView::DebuggerValue result) {
-        if (!take_screen_state(result) && !take_source(result) && !take_links(result) && !take_start_focus(result))
+        if (!take_screen_state(result) && !take_source(result) && !take_links(result) && !take_start_focus(result) && !take_image_view(result))
             take_media(result);
     };
     on_accessibility_tree_changed = [this](u64 base_sequence, u64 sequence, WebView::EncodedAccessibilityTreeDelta encoded) {
@@ -175,6 +177,7 @@ TetronView::TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewpor
         apply_cell_fonts();
         apply_placeholder_names();
         apply_mark_styles();
+        apply_image_view();
         m_whole_tree_pending = true;
         request_accessibility_tree();
     });
@@ -656,6 +659,65 @@ void TetronView::apply_mark_styles()
                    "const s=new CSSStyleSheet();s.replaceSync('::search-text:current{background-color:#ff00ff!important}"
                    "::selection{background-color:#00ff80!important;color:#00ff80!important}');"
                                             "document.adoptedStyleSheets=[...document.adoptedStyleSheets,s];"sv));
+}
+
+// The view of an image opened by its own address. The engine makes a page with
+// the image shrunk to the window; this adds the way to its full size and
+// closer, as other browsers do:
+// - a click switches between fitted and full size, at the place clicked
+// - + and - zoom, 0 fits, 1 is full size; Ctrl and the wheel zoom too, where
+//   the terminal passes that on
+// - dragging and the arrow keys move the picture (the wheel scrolls anyway)
+// The title says the size and the zoom. Full size is one image pixel for one
+// CSS pixel, which is one pixel of the terminal. Once per document; the answer
+// starts with a marker and says whether the tab shows an image.
+// (SVG images are documents of their own, not in an img: they are left alone.)
+static constexpr StringView image_script = R"~~~((FULL=>{const M='\u0001tetron-image ',d=document,e=d.body&&d.body.firstElementChild;
+if(!/^image\//.test(d.contentType)||!e||e.localName!=='img')return M+'0';
+if(d.__tetronImage)return M+'1';d.__tetronImage=1;
+let zoom=0;
+const MOST=16,W=()=>e.naturalWidth,H=()=>e.naturalHeight,room=()=>Math.min(innerWidth/W(),innerHeight/H()),fit=()=>Math.min(1,room()),now=()=>zoom||fit();
+let name='image';if(/^(https?|file):$/.test(location.protocol)){name=location.pathname.split('/').pop()||name;try{name=decodeURIComponent(name)}catch(x){}}
+const title=()=>{if(W())d.title=name+' ('+W()+'×'+H()+') '+Math.round(now()*100)+'%'};
+const show=(z,x=innerWidth/2,y=innerHeight/2)=>{if(!W())return;const at=(p,a,n)=>Math.min(1,Math.max(0,(p-a)/n)),s=e.style,b=e.getBoundingClientRect(),X=at(x,b.left,b.width),Y=at(y,b.top,b.height);
+zoom=z;s.maxWidth=z?'none':'100vw';s.maxHeight=z?'none':'100vh';s.width=z?W()*z+'px':'';s.height=z?H()*z+'px':'';
+const c=e.getBoundingClientRect();scrollBy(c.left+X*c.width-x,c.top+Y*c.height-y);title()};
+const step=(f,x,y)=>{const o=now();let z=o*f;if((o<.999&&z>1)||(o>1.001&&z<1))z=1;show(z<=fit()*1.001?0:Math.min(z,MOST),x,y)};
+const full=()=>fit()<1?1:room()>1.2?Math.min(room(),MOST):2;
+let from=null,last=null,moved=false;
+addEventListener('mousedown',v=>{if(v.button)return;from=last=[v.clientX,v.clientY];moved=false;v.preventDefault()});
+addEventListener('mousemove',v=>{if(!from)return;if(!(v.buttons&1)){from=null;return}
+if(!moved&&Math.hypot(v.clientX-from[0],v.clientY-from[1])<12)return;moved=true;scrollBy(last[0]-v.clientX,last[1]-v.clientY);last=[v.clientX,v.clientY]});
+addEventListener('mouseup',()=>{from=null});
+addEventListener('dragstart',v=>v.preventDefault());
+e.addEventListener('click',v=>{if(moved||v.button)return;zoom?show(0):show(full(),v.clientX,v.clientY)});
+addEventListener('wheel',v=>{if(!v.ctrlKey||!v.deltaY)return;v.preventDefault();step(v.deltaY<0?1.25:.8,v.clientX,v.clientY)},{passive:false});
+addEventListener('keydown',v=>{if(v.ctrlKey||v.altKey||v.metaKey)return;const w=innerWidth/8,h=innerHeight/8,
+go={'+':()=>step(1.25),'=':()=>step(1.25),'-':()=>step(.8),'_':()=>step(.8),'0':()=>show(0),'1':()=>show(1),
+ArrowLeft:()=>scrollBy(-w,0),ArrowRight:()=>scrollBy(w,0),ArrowUp:()=>scrollBy(0,-h),ArrowDown:()=>scrollBy(0,h)}[v.key];if(go){v.preventDefault();go()}});
+addEventListener('resize',title);
+const start=()=>{FULL&&fit()<1?show(1):title()};W()?start():e.addEventListener('load',start,{once:true});
+return M+'1'})(@FULL@))~~~"sv;
+
+void TetronView::apply_image_view()
+{
+    js_console_input(MUST(MUST(String::from_utf8(image_script)).replace("@FULL@"sv, m_image_full_size ? "true"sv : "false"sv, ReplaceMode::FirstOnly)));
+}
+
+bool TetronView::take_image_view(WebView::DebuggerValue const& result)
+{
+    if (result.type != WebView::DebuggerValueType::String)
+        return false;
+    auto text = result.text.to_utf8();
+    auto marker = "\x01tetron-image "sv;
+    if (!text.bytes_as_string_view().starts_with(marker))
+        return false;
+    bool image = text.bytes_as_string_view().ends_with('1');
+    if (image != m_shows_image) {
+        m_shows_image = image;
+        tetron_ui_image_page(m_ui, m_id, image);
+    }
+    return true;
 }
 
 // Device pixels per terminal cell, from the UI.
@@ -2004,6 +2066,8 @@ void TetronView::handle_message(tetron_msg const& msg)
         break;
     case TETRON_MSG_NAVIGATE:
         m_waiting_keys.clear();
+        // Another address in the tab: an image there starts fitted again.
+        m_image_full_size = false;
         if (auto url = WebView::sanitize_url(StringView { msg.text, strlen(msg.text) }, WebView::Application::settings().search_engine_settings().engine); url.has_value())
             load_from_browser_ui(*url);
         break;

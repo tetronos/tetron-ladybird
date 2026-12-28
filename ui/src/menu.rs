@@ -29,6 +29,8 @@ pub const MEDIA_CONTROLS: u32 = 8;
 pub enum Action {
     OpenTab(String),
     OpenBackgroundTab(String),
+    /// An image in a new tab at its full size, not shrunk to the window.
+    OpenImage(String),
     Copy(String),
     Download(String),
     OpenInApp(String),
@@ -135,6 +137,10 @@ impl Menu {
                 }
             }
             items.push((format!("Open {what} in new tab"), Action::OpenTab(image.clone())));
+            // (Not in a tab that shows the image already: a click does it there.)
+            if target.kind == KIND_IMAGE && image != page_url {
+                items.push(("View image full size".into(), Action::OpenImage(image.clone())));
+            }
             items.push((format!("Copy {what} address"), Action::Copy(image.clone())));
             items.push((format!("Save {what} to Downloads"), Action::Download(image.clone())));
         }
@@ -193,6 +199,9 @@ impl Menu {
             note(""),
             key("Ctrl+F", "Find in page", 'f', none, CTRL),
             key("F3", "Next match (Shift+F3: previous)", '\0', Key::F(3), 0),
+            note(""),
+            note("A picture in its own tab: click it for full size"),
+            note("  and back, + and - zoom, 0 fits, drag moves it"),
             note(""),
             note("Tabs too, if your terminal passes these on:"),
             note("  Ctrl+Tab, Ctrl+PageUp/PageDown, Alt+1..9"),
@@ -502,6 +511,17 @@ mod tests {
         let items = Menu::build(&target, "https://page/", true, false);
         assert_eq!(items[0], ("Open link in new tab".into(), Action::OpenTab("https://a/".into())));
         assert!(items.iter().all(|(_, a)| *a != Action::Back), "page entries only off links");
+    }
+
+    #[test]
+    fn view_image_full_size_for_pictures_on_a_page() {
+        let full = |kind, page: &str| {
+            let target = Target { kind, image: Some("https://a/i.png".into()), ..Default::default() };
+            Menu::build(&target, page, false, false).iter().any(|(_, a)| *a == Action::OpenImage("https://a/i.png".into()))
+        };
+        assert!(full(KIND_IMAGE, "https://a/"));
+        assert!(!full(KIND_IMAGE, "https://a/i.png"), "the tab of the image itself");
+        assert!(!full(KIND_MEDIA, "https://a/"), "not a video");
     }
 
     #[test]

@@ -29,6 +29,8 @@ public:
     // The active tab is visible to the page and sends pixels and text.
     void set_active(bool);
     u32 id() const { return m_id; }
+    // An image this tab opens starts at its full size, not fitted to the window.
+    void show_image_full_size() { m_image_full_size = true; }
 
 private:
     TetronView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewport_size, Browser&, u32 id);
@@ -50,6 +52,8 @@ private:
     void apply_cell_fonts();
     void apply_placeholder_names();
     void apply_mark_styles();
+    void apply_image_view();
+    bool take_image_view(WebView::DebuggerValue const&);
     void apply_viewport();
     void take_page_screenshot();
     void show_dialog(u32 kind, ByteString const& message, char const* default_text);
@@ -111,6 +115,8 @@ private:
     bool m_snapshot_in_flight { false };
     bool m_snapshot_wanted { false };
     bool m_loading { false };
+    bool m_image_full_size { false };
+    bool m_shows_image { false };
     ByteString m_title;
     WebView::AccessibilityTreeManager m_tree;
     bool m_whole_tree_pending { false };

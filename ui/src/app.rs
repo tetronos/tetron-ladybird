@@ -162,6 +162,8 @@ struct Page {
     microphone: bool,
     /// The page gets the screen or the tetron-wm desktop.
     screen: bool,
+    /// The tab shows one image (its own address, not a page with pictures).
+    image: bool,
 }
 
 /// The x of a drag point at a cell's edge: `middle` is the cell's middle,
@@ -291,6 +293,11 @@ pub struct App {
     /// Largest paint scale (TETRON_LADYBIRD_MAX_SCALE): the frame costs
     /// scale squared more pixels to paint.
     max_scale: u32,
+    /// The same cap for a tab that shows one image, so that its full size is
+    /// real pixels also where cells are large. A still picture costs little CPU.
+    image_max_scale: u32,
+    /// The paint scale the engine was last told about.
+    engine_scale: Option<u32>,
     /// The terminal can show Kitty images (the menu offers the switch).
     images_available: bool,
     /// Where the switch saves its choice (None: not saved, as in tests).
@@ -359,6 +366,8 @@ impl App {
             media: Vec::new(),
             graphics: Graphics::Cells,
             max_scale: 4,
+            image_max_scale: 12,
+            engine_scale: None,
             images_available: false,
             images_choice: None,
             editor: None,
@@ -555,6 +564,27 @@ impl App {
         self.images_available = available;
     }
 
+    pub fn set_image_max_scale(&mut self, max_scale: u32) {
+        self.image_max_scale = max_scale.max(1);
+    }
+
+    /// The tab shows one image, or a page again.
+    pub fn set_image_page(&mut self, tab: u32, image: bool) {
+        if let Some(page) = self.page_of(tab) {
+            page.image = image;
+        }
+    }
+
+    /// The scale depends on what the active tab shows: tell the engine when it
+    /// is another one than before, after a tab change for example. Called
+    /// before the messages go out.
+    pub fn sync_scale(&mut self) {
+        let scale = self.scale();
+        if self.engine_scale.replace(scale).is_some_and(|was| was != scale) {
+            self.send(Msg { kind: kind::RESIZE, ..Default::default() });
+        }
+    }
+
     pub fn set_images_choice_path(&mut self, path: Option<std::path::PathBuf>) {
         self.images_choice = path;
     }
@@ -589,7 +619,7 @@ impl App {
             return 1;
         }
         let (_, cell_h) = self.size.cell_px();
-        ((cell_h / CELL_H as f64).round() as u32).clamp(1, self.max_scale)
+        ((cell_h / CELL_H as f64).round() as u32).clamp(1, if self.page().image { self.image_max_scale } else { self.max_scale })
     }
 
     /// Device pixels per cell.
@@ -857,6 +887,7 @@ impl App {
     fn run(&mut self, action: Action) {
         match action {
             Action::OpenTab(url) => self.send(Msg { kind: kind::NEW_TAB, text: Some(url), ..Default::default() }),
+            Action::OpenImage(url) => self.send(Msg { kind: kind::NEW_TAB, a: 2, text: Some(url), ..Default::default() }),
             Action::OpenBackgroundTab(url) => self.send(Msg { kind: kind::NEW_TAB, a: 1, text: Some(url), ..Default::default() }),
             Action::Copy(text) => {
                 self.terminal_output.push(menu::osc52(&text));
@@ -1941,6 +1972,31 @@ mod tests {
         assert_eq!(app.scale(), 2, "capped");
         app.set_graphics(Graphics::Cells, 4, true);
         assert_eq!(app.scale(), 1);
+    }
+
+    #[test]
+    fn an_image_tab_is_painted_in_the_terminals_pixels() {
+        // 20 x 40 pixel cells: a page stays at 4, an image gets all 10.
+        let mut app = App::new(TermSize { cols: 100, rows: 30, width_px: 2000, height_px: 1200 }, "https://example.org/");
+        app.set_graphics(Graphics::Kitty, 4, true);
+        app.tab_opened(1, true);
+        app.tab_opened(2, false);
+        app.sync_scale();
+        app.take_messages();
+        assert_eq!(app.scale(), 4);
+        app.set_image_page(2, true);
+        app.sync_scale();
+        assert!(app.take_messages().is_empty(), "a tab in the background changes nothing");
+        let resize = Msg { kind: kind::RESIZE, ..Default::default() };
+        app.tab_activated(2);
+        app.sync_scale();
+        assert_eq!((app.scale(), app.cell_px(), app.take_messages()), (10, (20, 40), vec![resize.clone()]));
+        assert_eq!(app.viewport().2, 1.0, "one CSS pixel is one terminal pixel");
+        // Closed: the page next to it is told, though the image tab is gone.
+        app.tab_closed(2);
+        app.tab_activated(1);
+        app.sync_scale();
+        assert_eq!((app.scale(), app.take_messages()), (4, vec![resize]));
     }
 
     #[test]
