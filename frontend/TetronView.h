@@ -55,6 +55,7 @@ private:
     void apply_image_view();
     bool take_image_view(WebView::DebuggerValue const&);
     void apply_viewport();
+    double page_zoom() const;
     void take_page_screenshot();
     void show_dialog(u32 kind, ByteString const& message, char const* default_text);
     // Camera, microphone and notification prompts (TETRON_DIALOG_PERMISSION).
@@ -117,6 +118,8 @@ private:
     bool m_loading { false };
     bool m_image_full_size { false };
     bool m_shows_image { false };
+    // Page zoom in percent (TETRON_MSG_ZOOM).
+    i32 m_zoom_percent { 100 };
     ByteString m_title;
     WebView::AccessibilityTreeManager m_tree;
     bool m_whole_tree_pending { false };

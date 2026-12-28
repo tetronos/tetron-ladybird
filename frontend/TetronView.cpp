@@ -527,6 +527,7 @@ void TetronView::take_page_screenshot()
     m_screenshot_pending = true;
     double ratio = 1.0;
     auto size = ui_viewport(m_ui, ratio);
+    ratio *= page_zoom();
     m_device_pixel_ratio = 1.0;
     reset_viewport_size({ max(1, static_cast<int>(size.width().value() / ratio)), max(1, static_cast<int>(size.height().value() / ratio)) });
     auto done = [weak_this = make_weak_ptr<TetronView>()] {
@@ -580,7 +581,8 @@ static constexpr StringView icon_font_elements = "[class*=material-icons],[class
 // one cell and whose line height is one row, so text laid out by the page
 // lands exactly on terminal cells (tetron-browser's Carbonyl did the same in a
 // Chromium patch). Injected as a constructed stylesheet, which sites' content
-// security policies do not block, once per document.
+// security policies do not block, once per document; another page zoom changes the
+// sheet, because letters stay one cell wide whatever a CSS pixel is.
 void TetronView::apply_cell_fonts()
 {
     if (!tetron_ui_cell_fonts(m_ui) || m_device_pixel_ratio <= 0)
@@ -592,12 +594,12 @@ void TetronView::apply_cell_fonts()
     // Monospace fonts advance about 0.6 em per character.
     double font_size = cell_width / 0.6;
     auto script = MUST(String::formatted(
-        "if(document.__tetronCellFonts)return;document.__tetronCellFonts=1;"
-        "const s=new CSSStyleSheet(),n=':not({})';s.replaceSync('*'+n+',*'+n+'::before,*'+n+'::after{{"
+        "const key='{:.2f} {:.2f}',old=document.__tetronCellFonts;if(old&&old.key===key)return;"
+        "const s=old?old.sheet:new CSSStyleSheet(),n=':not({})';document.__tetronCellFonts={{key,sheet:s}};s.replaceSync('*'+n+',*'+n+'::before,*'+n+'::after{{"
         "font-family:monospace!important;font-size:{:.2f}px!important;line-height:{:.2f}px!important;"
         "letter-spacing:0!important;word-spacing:0!important}}');"
-        "document.adoptedStyleSheets=[...document.adoptedStyleSheets,s];",
-        icon_font_elements, font_size, cell_height));
+        "if(!old)document.adoptedStyleSheets=[...document.adoptedStyleSheets,s];",
+        font_size, cell_height, icon_font_elements, font_size, cell_height));
     run_javascript(script_for_all_documents(script.bytes_as_string_view()));
 
     // Boxes the page made just large enough for its own, smaller letters:
@@ -612,7 +614,8 @@ void TetronView::apply_cell_fonts()
     //   old menu libraries (YUI 2) place their menus by fixed distances.
     // Again when the page adds elements, at most twice a second.
     auto fit = MUST(String::formatted(
-        "if(document.__tetronFit)return;document.__tetronFit=1;const C={:.2f},L={:.2f};"
+        "const key='{:.2f} {:.2f}',old=document.__tetronFit;if(old&&old.key===key)return;"
+        "let C={:.2f},L={:.2f};if(old){{old.key=key;old.fit(C,L);return}}"
         "const num=v=>parseFloat(v)||0;"
         // The right and bottom end of the text in an element, as laid out in it.
         "const extent=e=>{{let right=-1e9,bottom=-1e9,high=0,pad=0;const w=document.createTreeWalker(e,4);"
@@ -642,9 +645,10 @@ void TetronView::apply_cell_fonts()
         "if(extent(e).bottom<=r.bottom+2)continue;"
         "for(const d of e.querySelectorAll('td,th'))if(d.textContent.trim().length<=30)d.style.setProperty('white-space','nowrap','important');"
         "}}}};"
+        "document.__tetronFit={{key,fit:(c,l)=>{{C=c;L=l;f()}}}};"
         "f();new MutationObserver(()=>{{if(!t)t=setTimeout(f,500)}}).observe(document,{{childList:true,subtree:true}});",
         // TETRON_DEBUG_FIT: log the tabs widened, for debugging.
-        cell_width, cell_height, getenv("TETRON_DEBUG_FIT") ? 1 : 0));
+        cell_width, cell_height, cell_width, cell_height, getenv("TETRON_DEBUG_FIT") ? 1 : 0));
     run_javascript(script_for_all_documents(fit.bytes_as_string_view()));
 }
 
@@ -716,6 +720,8 @@ bool TetronView::take_image_view(WebView::DebuggerValue const& result)
     if (image != m_shows_image) {
         m_shows_image = image;
         tetron_ui_image_page(m_ui, m_id, image);
+        if (m_zoom_percent != 100)
+            apply_viewport();
     }
     return true;
 }
@@ -1963,8 +1969,15 @@ void TetronView::apply_viewport()
     mark_moving();
     double ratio = 1.0;
     auto size = ui_viewport(m_ui, ratio);
-    m_device_pixel_ratio = ratio;
+    m_device_pixel_ratio = ratio * page_zoom();
     reset_viewport_size(size);
+}
+
+// An image has a zoom of its own (image_script), where 100% is one image pixel
+// for one terminal pixel: the zoom of the pages in the tab is not for it.
+double TetronView::page_zoom() const
+{
+    return m_shows_image ? 1.0 : m_zoom_percent / 100.0;
 }
 
 static KeyModifier modifiers(u32 bits)
@@ -2176,6 +2189,12 @@ void TetronView::handle_message(tetron_msg const& msg)
         break;
     case TETRON_MSG_SELECT:
         select_dropdown_closed(msg.a >= 0 ? Optional<u32> { static_cast<u32>(msg.a) } : Optional<u32> {});
+        break;
+    case TETRON_MSG_ZOOM:
+        m_zoom_percent = clamp(msg.a, 10, 1000);
+        apply_viewport();
+        apply_cell_fonts();
+        schedule_text_request();
         break;
     case TETRON_MSG_SCREENSHOT:
         take_page_screenshot();

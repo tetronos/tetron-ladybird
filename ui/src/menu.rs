@@ -45,6 +45,8 @@ pub enum Action {
     Bookmark,
     /// Open the find bar.
     Find,
+    /// Page zoom: a step up (1) or down (-1), or 100% (0).
+    Zoom(i32),
     /// The list of keys, and one key of it: choosing it does what the key does.
     ShowKeys,
     Press(char, Key, u32),
@@ -158,6 +160,8 @@ impl Menu {
             }
             items.push(("Reload".into(), Action::Reload));
             items.push(("Find in page".into(), Action::Find));
+            items.push(("Zoom in".into(), Action::Zoom(1)));
+            items.push(("Zoom out".into(), Action::Zoom(-1)));
             items.push(("Show link labels".into(), Action::LinkLabels(false)));
             items.push(("Keyboard shortcuts".into(), Action::ShowKeys));
             items.push(("Save screenshot of page".into(), Action::Screenshot));
@@ -199,6 +203,10 @@ impl Menu {
             note(""),
             key("Ctrl+F", "Find in page", 'f', none, CTRL),
             key("F3", "Next match (Shift+F3: previous)", '\0', Key::F(3), 0),
+            note(""),
+            key("Alt++", "Zoom in: pictures and layout, not letters", '+', none, ALT),
+            key("Alt+-", "Zoom out", '-', none, ALT),
+            key("Alt+0", "Zoom 100%", '0', none, ALT),
             note(""),
             note("A picture in its own tab: click it for full size"),
             note("  and back, + and - zoom, 0 fits, drag moves it"),
